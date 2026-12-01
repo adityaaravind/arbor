@@ -1,7 +1,7 @@
 # Maintainer: Aditya Aravind <https://github.com/adityaaravind>
 # AUR package "arbor-browser-bin". Updated for each release by scripts/update-manifests.mjs.
 pkgname=arbor-browser-bin
-_pkgver=0.6.0-beta
+_pkgver=0.7.0-beta
 pkgver=${_pkgver//-/_}
 pkgrel=1
 pkgdesc='Browser with a live trail graph and a built-in security center'
@@ -13,7 +13,7 @@ provides=('arbor-browser')
 conflicts=('arbor-browser')
 options=('!strip' '!debug')
 source=("Arbor-${_pkgver}.AppImage::${url}/releases/download/v${_pkgver}/Arbor-${_pkgver}-x86_64.AppImage")
-sha256sums=('2693de25933472ab9a8b7a5aa06f28e09fc3e68dde8ac132b4472bcca0bcfdd4')
+sha256sums=('07a6bbdc598e40e8374cd127bd1f9df71953204e593512f180e4610c4ab8fe82')
 
 prepare() {
   chmod +x "Arbor-${_pkgver}.AppImage"

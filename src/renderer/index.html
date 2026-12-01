@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <div id="ambient" aria-hidden="true"><i></i><i></i><i></i></div>
   <div id="edge"></div>
   <aside id="sidebar">
     <div class="sbhead drag"><div class="spacename" id="spacename"></div></div>
@@ -18,22 +19,22 @@
     <footer>
       <div id="spaces"></div>
       <div class="tools">
-        <button id="open-graph" class="icon" title="Trail Graph (Ctrl+Shift+G)"></button>
-        <button id="open-palette" class="icon" title="Command palette (Ctrl+K)"></button>
-        <button id="toggle-compact" class="icon" title="Compact mode (Ctrl+\)"></button>
+        <button id="open-graph" class="tool" title="Trail Graph (Ctrl+Shift+G)"><span class="ic"></span><span class="lbl">Graph</span></button>
+        <button id="open-palette" class="tool" title="Command palette (Ctrl+K)"><span class="ic"></span><span class="lbl">Commands</span></button>
+        <button id="toggle-compact" class="tool" title="Compact mode: hide the sidebar (Ctrl+\)"><span class="ic"></span><span class="lbl">Compact</span></button>
       </div>
     </footer>
   </aside>
 
   <header id="toolbar" class="drag">
-    <button id="reveal" class="icon nodrag" title="Show sidebar"></button>
+    <button id="reveal" class="icon labeled nodrag" title="Show sidebar (Ctrl+\)" aria-label="Show sidebar"><span class="ic"></span><span class="lbl">Sidebar</span></button>
     <div class="navgrp nodrag">
-      <button id="back" class="icon" title="Back (Alt+←)"></button>
-      <button id="forward" class="icon" title="Forward (Alt+→)"></button>
-      <button id="reload" class="icon" title="Reload (Ctrl+R)"></button>
+      <button id="back" class="icon labeled" title="Back (Alt+←)" aria-label="Back"><span class="ic"></span><span class="lbl">Back</span></button>
+      <button id="forward" class="icon labeled" title="Forward (Alt+→)" aria-label="Forward"><span class="ic"></span><span class="lbl">Forward</span></button>
+      <button id="reload" class="icon labeled" title="Reload (Ctrl+R)" aria-label="Reload"><span class="ic"></span><span class="lbl">Reload</span></button>
     </div>
     <form id="urlform" class="urlbar nodrag">
-      <button type="button" id="siteshield" class="site-ind" title="Site security"></button>
+      <button type="button" id="siteshield" class="site-ind" title="Site security" aria-label="Site security"></button>
       <span id="engchip" class="hidden"></span>
       <div class="urlstack">
         <input id="url" spellcheck="false" autocomplete="off" placeholder="Search or enter address">
@@ -43,11 +44,11 @@
     <div class="tbright nodrag">
       <div id="update-pill" class="hidden"></div>
       <div id="ext-actions"></div>
-      <button id="open-security" class="icon shieldbtn" title="Security Center (Ctrl+Shift+S)"><span id="shieldcount"></span></button>
+      <button id="open-security" class="icon labeled shieldbtn" title="Security Center (Ctrl+Shift+S)" aria-label="Security Center"><span class="lbl">Security</span><span id="shieldcount"></span></button>
       <div class="winctl">
-        <button data-win="minimize" class="winbtn" title="Minimize"></button>
-        <button data-win="maximize" class="winbtn" title="Maximize"></button>
-        <button data-win="close" class="winbtn close" title="Close"></button>
+        <button data-win="minimize" class="winbtn" title="Minimize" aria-label="Minimize"></button>
+        <button data-win="maximize" class="winbtn" title="Maximize" aria-label="Maximize"></button>
+        <button data-win="close" class="winbtn close" title="Close" aria-label="Close window"></button>
       </div>
     </div>
   </header>
@@ -63,7 +64,7 @@
       <span class="gtext"><b id="glance-title"></b><span id="glance-url"></span></span>
       <button class="btn" id="glance-split" title="Open beside this page (Ctrl+Shift+Enter)">Split</button>
       <button class="btn primary" id="glance-promote" title="Ctrl+Enter">Open as tab</button>
-      <button class="icon" id="glance-close" title="Close (Esc)"></button>
+      <button class="icon" id="glance-close" title="Close (Esc)" aria-label="Close preview"></button>
     </div>
   </div>
 
@@ -86,11 +87,18 @@
       </div>
       <label class="check"><input type="checkbox" id="graph-hubs" checked> Group by site</label>
       <button class="btn" id="graph-trails">Saved trails</button>
-      <button class="icon" id="graph-close" title="Close (Esc)"></button>
+      <button class="icon" id="graph-close" title="Close (Esc)" aria-label="Close Trail Graph"></button>
     </header>
     <div class="graph-body"><canvas id="graph-canvas"></canvas>
       <div class="graph-empty hidden">Your trail starts here. Browse a little, then come back. Every link you follow grows a branch.</div>
-      <div class="graph-legend"><span><i class="solid"></i>followed link</span><span><i class="dashed"></i>opened in new tab</span><span><i class="ring"></i>open tab</span></div>
+      <div class="graph-legend"><span><i class="solid"></i>followed link</span><span><i class="dashed"></i>opened in new tab</span><span><i class="ring"></i>open tab</span><span><i class="star"></i>site</span><span><i class="comet"></i>last 5 min</span><span><i class="pinmark"></i>pinned</span><span class="lkey"><kbd>Space</kbd>ripple</span><span class="lkey"><kbd>Shift</kbd>+click path</span><button class="lbtn" id="graph-reset-layout" title="Forget saved positions and pins, and lay the graph out again">Reset layout</button></div>
+      <div class="graph-cards" id="graph-cards" aria-live="polite"></div>
+      <div class="graph-replay" id="graph-replay">
+        <button class="btn" id="graph-genesis" title="Genesis: replay how this graph grew, page by page" aria-label="Genesis: replay the graph"><span class="ic"></span><span class="lbl">Genesis</span></button>
+        <input type="range" id="graph-scrub" class="hidden" min="0" max="1" step="any" value="0" aria-label="Replay position">
+        <span id="graph-when" class="when hidden" aria-live="off"></span>
+        <button class="icon hidden" id="graph-replay-exit" title="Show the whole graph" aria-label="Exit replay"></button>
+      </div>
       <aside id="trails-panel" class="hidden"></aside>
       <div id="graph-menu" class="modal hidden"></div>
     </div>
@@ -100,7 +108,7 @@
     <header class="phead">
       <h2><span class="shield-logo"></span>Security Center</h2>
       <span class="spacer"></span>
-      <button class="icon" id="sec-close" title="Close (Esc)"></button>
+      <button class="icon" id="sec-close" title="Close (Esc)" aria-label="Close Security Center"></button>
     </header>
     <nav class="ptabs" id="sec-tabs">
       <button data-sec="site" class="on">Site</button>

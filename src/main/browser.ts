@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { JsonStore } from './store';
 import { TrailStore, nodeId } from './trail';
 import { SavedTrails } from './saved-trails';
+import { GraphLayoutStore } from './graph-layout';
 import { subtree, trailToMarkdown, slugify } from '../shared/trails';
 import { Shield } from './security/shield';
 import { PermissionManager, type PromptRequest } from './security/permissions';
@@ -20,7 +21,7 @@ import { ExtensionHost, type ExtManifest, type InstallRequest } from './extensio
 import { Updater } from './updater';
 import { classifyManifest, isExtensionAllowed } from '../shared/extension-risk';
 import { SPACE_ICONS } from '../renderer/icons';
-import { BUILTIN_ENGINES, looksLikeUrl, urlFromInput, resolveSearch, validateEngine, rankSuggestions, matchKeyword, type SearchEngine, type Suggestion, type SuggestItem } from '../shared/search';
+import { BUILTIN_ENGINES, looksLikeUrl, urlFromInput, resolveSearch, validateEngine, rankSuggestions, matchKeyword, scriptJson, type NewTabEngines, type SearchEngine, type Suggestion, type SuggestItem } from '../shared/search';
 
 const SIDEBAR = 264;
 /** Height of the top bar (address field, navigation, extension buttons). The page starts below it. */
@@ -63,10 +64,13 @@ interface Settings {
   compact: boolean; siteAllowlist: string[]; httpsExceptions: string[]; autoUpdate: boolean; theme: Theme;
   /** The user's own engines. Built-in engines come from BUILTIN_ENGINES; searchEngine holds the default id. */
   searchEngines: SearchEngine[];
+  /** True once the user picked (or dismissed) the first-run engine prompt. Only a flag; searchEngine stays the one source of the default. */
+  searchEngineChosen: boolean;
 }
 const DEFAULT_SETTINGS: Settings = {
   httpsOnly: true, blockTrackers: true, phishingProtection: true, searchEngine: 'duckduckgo',
   compact: false, siteAllowlist: [], httpsExceptions: [], autoUpdate: true, searchEngines: [], theme: 'system',
+  searchEngineChosen: false,
 };
 /** Space icons are Lucide names from SPACE_ICONS. Older builds stored emoji; map those, anything unknown becomes 'circle'. */
 const LEGACY_SPACE_ICONS: Record<string, string> = { '🌿': 'leaf', '💼': 'briefcase', '🧭': 'compass' };
@@ -108,6 +112,7 @@ export class Browser {
     'session', { spaces: DEFAULT_SPACES, activeSpaceId: 'personal', tabs: [] });
   private trail = new TrailStore();
   private savedTrails = new SavedTrails();
+  private graphLayout = new GraphLayoutStore();
   private keymap = new Keymap();
   /** True while the Security Center is capturing a new shortcut; the UI's keys are then not acted on here. */
   private recording = false;
@@ -268,12 +273,46 @@ export class Browser {
     if (this.settings.data.searchEngine === id) this.settings.data.searchEngine = 'duckduckgo';
     this.settings.save(); this.pushState();
   }
-  private setDefaultEngine(id: string): string | null {
+  private setDefaultEngine(id: string, from?: WebContents): string | null {
     if (this.lockedKeys().includes('searchEngine')) return 'Managed by your organization.';
     if (!this.engineRows().some(e => e.id === id)) return 'That engine is not available.';
     this.settings.data.searchEngine = id;
+    this.settings.data.searchEngineChosen = true;
     this.settings.save(); this.pushState();
+    this.refreshNewTabs(from);
     return null;
+  }
+  /** True once the user has picked an engine anywhere, dismissed the new tab prompt, or the organization set it. */
+  private engineChosen(): boolean {
+    return this.settings.data.searchEngineChosen || this.settings.data.searchEngine !== DEFAULT_SETTINGS.searchEngine || this.lockedKeys().includes('searchEngine');
+  }
+  /** What the new tab page needs to draw its engine picker. Injected into the page when it is served (it has no preload). */
+  private newTabEngines(): NewTabEngines {
+    return {
+      engines: this.engineRows().map(e => ({ id: e.id, name: e.name, url: e.url, ...(e.keyword ? { keyword: e.keyword } : {}) })),
+      defaultId: this.setting('searchEngine'),
+      chosen: this.engineChosen(),
+      locked: this.lockedKeys().includes('searchEngine'),
+    };
+  }
+  /** Reloads open new tab pages so their picker shows the current default (skipping the page that made the change). */
+  private refreshNewTabs(except?: WebContents): void {
+    for (const t of this.tabs) {
+      const wc = t.view?.webContents;
+      if (wc && wc !== except && !wc.isDestroyed() && wc.getURL().startsWith(NEWTAB)) wc.reload();
+    }
+  }
+  /**
+   * The new tab page's engine picker navigates to arbor://settings/search-engine?id=… (or ?dismiss=1).
+   * Honoured only when the navigating page is Arbor's own new tab, so no website can change the default.
+   */
+  private onNewTabSetting(url: string, wc: WebContents): void {
+    if (!wc.getURL().startsWith(NEWTAB)) return;
+    const u = new URL(url);
+    if (u.host !== 'settings' || u.pathname !== '/search-engine') return;
+    const id = u.searchParams.get('id');
+    if (id) { this.setDefaultEngine(id, wc); return; }
+    if (u.searchParams.get('dismiss')) { this.settings.data.searchEngineChosen = true; this.settings.save(); this.refreshNewTabs(wc); }
   }
 
   /**
@@ -449,6 +488,7 @@ export class Browser {
         if (q) this.navigate(q, tab);
         return;
       }
+      if (url.startsWith('arbor://settings/')) { e.preventDefault(); this.onNewTabSetting(url, wc); return; }
       if (!/^(https?|arbor|chrome-extension):/.test(url)) e.preventDefault();
     });
     if (this.policy.disableDevTools) wc.on('devtools-opened', () => wc.closeDevTools());
@@ -549,6 +589,11 @@ export class Browser {
     if (u.host !== 'pages') return new Response('Not found', { status: 404 });
     const file = path.normalize(path.join(this.pagesDir, decodeURIComponent(u.pathname)));
     if (!file.startsWith(this.pagesDir + path.sep) || !fs.existsSync(file)) return new Response('Not found', { status: 404 });
+    if (file === path.join(this.pagesDir, 'newtab.html')) {
+      // The new tab has no preload; its engine picker reads the engines from a JSON block filled in here.
+      const html = fs.readFileSync(file, 'utf8').replace('{"__arbor":"engines"}', () => scriptJson(this.newTabEngines()));
+      return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
+    }
     return net.fetch(pathToFileURL(file).toString());
   }
 
@@ -940,7 +985,7 @@ export class Browser {
 
   persistAll(): void {
     this.persist();
-    this.saved.flush(); this.settings.flush(); this.trail.flush(); this.savedTrails.flush(); this.perms.flush(); this.keymap.flush();
+    this.saved.flush(); this.settings.flush(); this.trail.flush(); this.savedTrails.flush(); this.graphLayout.flush(); this.perms.flush(); this.keymap.flush();
   }
 
   private restore(): void {
@@ -977,11 +1022,28 @@ export class Browser {
     // Every dark shot below is taken under an explicit dark theme, whatever the host's system theme is.
     await setTheme('dark'); await wait(800);
     // New tab page: the first thing a user sees after opening a tab.
-    const fresh = this.newTab(); await wait(1200); await shot('0-newtab'); this.closeTab(fresh.id); await wait(300);
+    const fresh = this.newTab(); await wait(1500); await shot('0-newtab');
+    {
+      // Engine picker: the first-run prompt shows on a fresh profile, and choosing from it sets the default engine.
+      const nt = fresh.view!.webContents;
+      console.log(`[selftest] newtab first-run prompt shown: ${await nt.executeJavaScript(`!document.getElementById('firstrun').classList.contains('hidden')`)}`);
+      console.log(`[selftest] newtab placeholder: ${await nt.executeJavaScript(`document.getElementById('q').placeholder`)}`);
+      await nt.executeJavaScript(`document.querySelector('#fr-engines .chip[data-id="google"]').click()`); await wait(700);
+      console.log(`[selftest] newtab picked -> ${this.setting('searchEngine')} chosen=${this.settings.data.searchEngineChosen} placeholder: ${await nt.executeJavaScript(`document.getElementById('q').placeholder`)}`);
+      await nt.executeJavaScript(`(() => { const q = document.getElementById('q'); q.value = 'w mycelium'; q.dispatchEvent(new Event('input')); })()`); await wait(200);
+      console.log(`[selftest] newtab hint: ${await nt.executeJavaScript(`document.getElementById('hint').textContent`)}`);
+      await shot('0b-newtab-picked');
+      await nt.executeJavaScript(`window.scrollTo(0, document.body.scrollHeight)`); await wait(1200); await shot('0c-newtab-cards');
+    }
+    this.closeTab(fresh.id); await wait(300);
     for (const u of ['https://en.wikipedia.org/wiki/Tree_(graph_theory)', 'https://en.wikipedia.org/wiki/Graph_theory', 'https://news.ycombinator.com'])
       { this.navigate(u); await wait(2500); }
     this.newTab('https://en.wikipedia.org/wiki/Force-directed_graph_drawing', { opener: 'https://en.wikipedia.org/wiki/Graph_theory' });
     await wait(3000);
+    // A website must not be able to change the default engine through the new tab's setting URL.
+    await this.active!.view!.webContents.executeJavaScript(`location.href = 'arbor://settings/search-engine?id=bing'`).catch(() => {}); await wait(500);
+    console.log(`[selftest] engine after a web page tried to set it: ${this.setting('searchEngine')}`);
+    this.setDefaultEngine('duckduckgo');
     await shot('1-main');
     ui('security'); await wait(1500); await shot('2-security');
     await this.ui.webContents.executeJavaScript("document.querySelector('[data-sec=shortcuts]').click()");
@@ -990,6 +1052,17 @@ export class Browser {
     await wait(800); await shot('2b-shortcuts'); this.keymap.reset();
     ui('palette'); await wait(800); await shot('3-palette');
     ui('graph'); await wait(3500); await shot('4-graph');
+    {
+      const uj = (code: string) => this.ui.webContents.executeJavaScript(code);
+      await uj(`document.getElementById('graph-canvas').dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true }))`);
+      await wait(380); await shot('4c-ripple');
+      await uj(`document.getElementById('graph-genesis').click()`); await wait(1800); await shot('4d-genesis');
+      console.log(`[selftest] genesis: ${await uj(`document.getElementById('graph-when').textContent`)}`);
+      await uj(`document.getElementById('graph-genesis').click()`); await wait(300);
+      await uj(`(() => { const s = document.getElementById('graph-scrub'); s.value = String(Number(s.max) / 2); s.dispatchEvent(new Event('input')); })()`);
+      await wait(800); await shot('4e-genesis-scrub');
+      await uj(`document.getElementById('graph-replay-exit').click()`); await wait(600);
+    }
     const treeRoot = nodeId('https://en.wikipedia.org/wiki/Tree_(graph_theory)')!;
     const snap = this.trail.snapshot();
     const savedInfo = this.savedTrails.save('Graph theory dive', treeRoot, snap.nodes, snap.edges);
@@ -1075,6 +1148,8 @@ export class Browser {
     ui('security'); await wait(1200);
     await js(`document.querySelector('[data-sec=data]').click()`); await wait(800); await shot('19-light-data');
     await js(`document.getElementById('sec-close').click()`); await wait(300);
+    // Narrow window: toolbar labels collapse to icons.
+    const [w0, h0] = this.win.getSize(); this.win.setSize(900, 640); await wait(800); await shot('20-narrow'); this.win.setSize(w0, h0); await wait(300);
     await setTheme('system'); await wait(500);
     console.log(`[selftest] theme restored: ${await js(`window.arbor.call('getState').then(s => s.settings.theme)`)}`);
     console.log('[selftest] done');
@@ -1172,7 +1247,7 @@ export class Browser {
       addEngine: (e: { name: string; url: string; keyword?: string }) => this.saveEngine(undefined, e),
       updateEngine: (id: string, patch: { name?: string; url?: string; keyword?: string }) => this.saveEngine(id, patch),
       removeEngine: (id: string) => this.removeEngine(id),
-      setDefaultEngine: (id: string) => this.setDefaultEngine(id),
+      setDefaultEngine: (id: string) => this.setDefaultEngine(String(id)),
       setOverlay: (on: boolean) => { if (on) this.closePopup(); this.overlay = on; this.layout(); if (!on) this.active?.view?.webContents.focus(); },
       listActions: () => this.extensions.actions(),
       openActionPopup: (id: string, rect: { x: number; y: number; width: number; height: number }) => this.openActionPopup(id, rect),
@@ -1194,7 +1269,11 @@ export class Browser {
       }),
       // Trail graph
       getTrail: () => ({ ...this.trail.snapshot(), open: this.tabs.map(t => ({ id: t.id, url: t.url })) }),
-      clearTrail: () => this.trail.clear(),
+      clearTrail: () => { this.trail.clear(); this.graphLayout.clear(); },
+      // Saved graph layout (node positions and pins)
+      getGraphLayout: () => this.graphLayout.get(),
+      saveGraphLayout: (patch: unknown) => this.graphLayout.save(patch),
+      clearGraphLayout: () => this.graphLayout.clear(),
       openUrl: (url: string) => {
         const open = this.tabs.find(t => t.url === url);
         if (open) this.activate(open.id); else this.newTab(url);

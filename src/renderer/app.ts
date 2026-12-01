@@ -1,4 +1,5 @@
-import { TrailGraph, timeAgo, type GNodeIn, type GEdgeIn } from './graph';
+import { TrailGraph, timeAgo, PATH_CAP_MAX, type GNodeIn, type GEdgeIn, type ReplayState, type ToolsState, type NodeRef } from './graph';
+import type { LayoutMap } from '../shared/graph-tools';
 import { accelFrom, formatAccel } from '../shared/accel';
 import { statusText, type UpdateStatus } from '../shared/update';
 import { ICONS, SPACE_ICONS } from './icons';
@@ -35,6 +36,34 @@ const icon = (name: string) => `<svg viewBox="0 0 24 24" class="i">${ICONS[name]
 const ARBOR_MARK = '<svg viewBox="0 0 24 24" class="mark"><path d="M12 22v-7"/><path d="M12 15l-4-4M12 13l4-4"/><circle cx="12" cy="6" r="4"/></svg>';
 const esc = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 
+// ───────────────────────────── motion helpers ─────────────────────────────
+const motionQuery = matchMedia('(prefers-reduced-motion: reduce)');
+const reducedMotion = () => motionQuery.matches;
+const SPRING = 'cubic-bezier(.34, 1.45, .5, 1)';
+const EASE_OUT = 'cubic-bezier(.22, 1, .36, 1)';
+const CLOSE_MS = 140;
+const closeTimers = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>();
+/** Shows or hides a floating surface. Hiding plays a short exit (the .closing class) before display:none lands. */
+function setShown(el: HTMLElement, show: boolean): void {
+  clearTimeout(closeTimers.get(el));
+  if (show) { el.classList.remove('closing'); el.classList.remove('hidden'); return; }
+  if (el.classList.contains('hidden')) { el.classList.remove('closing'); return; }
+  if (reducedMotion()) { el.classList.remove('closing'); el.classList.add('hidden'); return; }
+  el.classList.add('closing');
+  closeTimers.set(el, setTimeout(() => { el.classList.remove('closing'); el.classList.add('hidden'); }, CLOSE_MS));
+}
+const isShown = (el: HTMLElement) => !el.classList.contains('hidden') && !el.classList.contains('closing');
+/** Restarts a one-shot CSS animation class (used for the space-switch crossfade). */
+function replay(el: HTMLElement, cls: string): void {
+  if (reducedMotion()) return;
+  el.classList.remove(cls); void el.offsetWidth; el.classList.add(cls);
+  el.addEventListener('animationend', () => el.classList.remove(cls), { once: true });
+}
+// The ambient background and other loops rest while the window is hidden.
+const syncPaused = () => document.body.classList.toggle('paused', document.hidden);
+document.addEventListener('visibilitychange', syncPaused);
+syncPaused();
+
 // ───────────────────────────── state ─────────────────────────────
 let S: State;
 let permQueue: PermissionPrompt[] = [];
@@ -48,15 +77,16 @@ const activeTab = () => S?.tabs.find(t => t.id === S.activeTabId);
 const spaceColor = (id: string) => S.spaces.find(s => s.id === id)?.color ?? '#888';
 
 // ───────────────────────────── static wiring ─────────────────────────────
-$('#back').innerHTML = icon('arrow-left');
-$('#forward').innerHTML = icon('arrow-right');
-$('#reload').innerHTML = icon('rotate-cw');
-$('#reveal').innerHTML = icon('panel-left');
+// Toolbar and sidebar buttons carry a visible label (.lbl) next to the icon (.ic); see style.css for when labels collapse.
+$('#back .ic').innerHTML = icon('arrow-left');
+$('#forward .ic').innerHTML = icon('arrow-right');
+$('#reload .ic').innerHTML = icon('rotate-cw');
+$('#reveal .ic').innerHTML = icon('panel-left');
 $('#newtab .ic').innerHTML = icon('plus');
-$('#open-graph').innerHTML = icon('waypoints');
+$('#open-graph .ic').innerHTML = icon('waypoints');
 $('#open-security').insertAdjacentHTML('afterbegin', icon('shield-check'));
-$('#open-palette').innerHTML = icon('command');
-$('#toggle-compact').innerHTML = icon('panel-left');
+$('#open-palette .ic').innerHTML = icon('command');
+$('#toggle-compact .ic').innerHTML = icon('panel-left');
 $('.logo').innerHTML = ARBOR_MARK;
 $('.shield-logo').innerHTML = icon('shield');
 $('#glance-close').innerHTML = icon('x');
@@ -254,7 +284,9 @@ async function chooseSuggest(it: Suggestion) {
 document.addEventListener('keydown', e => {
   // The Save-trail dialog sits on top of the graph: Escape closes only it.
   if (e.key === 'Escape' && trailDialog) { e.preventDefault(); hideTrailDialog(); }
-  else if (e.key === 'Escape' && !$('#graph-menu').classList.contains('hidden')) { hideGraphMenu(); }
+  else if (e.key === 'Escape' && isShown($('#graph-menu'))) { hideGraphMenu(); }
+  // In the graph, Escape first clears the path finder, then focus mode, then the selection.
+  else if (e.key === 'Escape' && overlay === 'graph' && graph?.escape()) { e.preventDefault(); }
   else if (e.key === 'Escape' && overlay) { e.preventDefault(); closeOverlay(); }
   else if (e.key === 'Escape' && S?.glanceOpen) { e.preventDefault(); api.call('glanceClose'); }
 });
@@ -282,6 +314,7 @@ void renderActions();
 function peek() { document.body.classList.add('peek'); api.call('setPeek', true); }
 
 let paintedDark: boolean | undefined;
+let paintedSpace: string | undefined;
 function render() {
   document.documentElement.dataset.theme = S.dark ? 'dark' : 'light';
   if (S.dark !== paintedDark) { paintedDark = S.dark; graph?.refreshPalette(); }
@@ -290,13 +323,22 @@ function render() {
   document.body.classList.toggle('compact', S.settings.compact);
   document.body.classList.toggle('mac', S.platform === 'darwin');
   const sn = $('#spacename');
-  sn.innerHTML = space ? `${icon(space.icon)}<span>${esc(space.name)}</span>` : '';
+  const snHtml = space ? `${icon(space.icon)}<span>${esc(space.name)}</span>` : '';
+  if (sn.dataset.key !== snHtml) { sn.dataset.key = snHtml; sn.innerHTML = snHtml; if (paintedSpace !== undefined && paintedSpace !== S.activeSpaceId) replay(sn, 'swap'); }
   if (!S.settings.compact) document.body.classList.remove('peek');
 
   const t = activeTab();
   $<HTMLButtonElement>('#back').disabled = !t?.canGoBack;
   $<HTMLButtonElement>('#forward').disabled = !t?.canGoForward;
-  $('#reload').innerHTML = icon(t?.loading ? 'x' : 'rotate-cw');
+  const loading = !!t?.loading;
+  const reload = $('#reload');
+  if (reload.dataset.loading !== String(loading)) {
+    reload.dataset.loading = String(loading);
+    $('#reload .ic').innerHTML = icon(loading ? 'x' : 'rotate-cw');
+    $('#reload .lbl').textContent = loading ? 'Stop' : 'Reload';
+    reload.title = loading ? 'Stop (Esc)' : 'Reload (Ctrl+R)';
+    reload.setAttribute('aria-label', loading ? 'Stop' : 'Reload');
+  }
   if (document.activeElement !== urlInput) urlInput.value = displayUrl(t?.url);
   $('#urlpretty').innerHTML = prettyHtml(t?.url);
 
@@ -309,11 +351,14 @@ function render() {
     else if (t.risk?.level === 'caution') { cls = 'caution'; ic = 'triangle-alert'; tip = 'Be careful on this site'; }
     else { cls = ''; ic = 'lock'; tip = `Secure · ${t.blocked} trackers blocked`; }
   }
-  ind.className = `site-ind ${cls}`; ind.innerHTML = icon(ic); ind.title = tip;
+  ind.className = `site-ind ${cls}`; ind.innerHTML = icon(ic); ind.title = tip; ind.setAttribute('aria-label', `Site security: ${tip}`);
 
   const tabs = S.tabs.filter(x => x.spaceId === S.activeSpaceId);
+  const spaceSwitched = paintedSpace !== undefined && paintedSpace !== S.activeSpaceId;
+  paintedSpace = S.activeSpaceId;
   renderPinned(tabs.filter(x => x.pinned));
-  renderTabs(tabs.filter(x => !x.pinned));
+  renderTabs(tabs.filter(x => !x.pinned), spaceSwitched);
+  if (spaceSwitched) { replay($('#tabs'), 'swap'); replay($('#pinned'), 'swap'); }
   renderSpaces();
   const cnt = S.shield.total;
   $('#shieldcount').textContent = cnt ? (cnt > 999 ? `${Math.floor(cnt / 1000)}k` : String(cnt)) : '';
@@ -405,7 +450,7 @@ function letterFav(t: TabInfo): HTMLElement {
   const s = document.createElement('span'); s.className = 'fav';
   let h = ''; try { h = new URL(t.url).hostname.replace(/^www\./, ''); } catch { /* */ }
   if (t.url.startsWith(NEWTAB)) s.innerHTML = icon('sprout'); else s.textContent = (h[0] ?? '•').toUpperCase();
-  s.style.background = t.url.startsWith(NEWTAB) ? 'var(--bg3)' : `hsl(${[...h].reduce((a, c) => a + c.charCodeAt(0), 0) % 360} 45% 40%)`;
+  s.style.background = t.url.startsWith(NEWTAB) ? 'var(--surface-3)' : `hsl(${[...h].reduce((a, c) => a + c.charCodeAt(0), 0) % 360} 45% 40%)`;
   return s;
 }
 
@@ -415,6 +460,7 @@ function renderPinned(pins: TabInfo[]) {
     const b = document.createElement('button');
     b.className = `pin${t.id === S.activeTabId ? ' active' : ''}`;
     b.title = t.title;
+    b.setAttribute('aria-label', `Pinned tab: ${t.title}`);
     b.append(favEl(t));
     b.onclick = () => api.call('activateTab', t.id);
     b.onauxclick = e => { if (e.button === 1) api.call('togglePin', t.id); };
@@ -424,36 +470,82 @@ function renderPinned(pins: TabInfo[]) {
 }
 
 let dragId: number | null = null;
-function renderTabs(tabs: TabInfo[]) {
+/** Tab rows are keyed by tab id and reused across renders, so new tabs can grow in, closed ones collapse out
+ *  and reordered ones glide (FLIP) instead of the whole list being rebuilt on every state push. */
+const tabEls = new Map<number, HTMLElement>();
+function renderTabs(tabs: TabInfo[], spaceSwitched = false) {
   const root = $('#tabs');
-  root.replaceChildren(...tabs.map(t => {
-    const el = document.createElement('div');
-    el.className = `tab${t.id === S.activeTabId ? ' active' : ''}${t.sleeping ? ' sleeping' : ''}${inSplit(t.id) ? ' insplit' : ''}`;
-    el.draggable = true;
-    el.title = `${t.title}\n${t.url}${t.sleeping ? '\n(sleeping, will reload when opened)' : ''}`;
-    el.append(favEl(t));
-    const title = document.createElement('span'); title.className = 'title'; title.textContent = t.title;
-    el.append(title);
-    if (t.risk?.level === 'danger') { const d = document.createElement('span'); d.className = 'riskdot'; el.append(d); }
-    if (inSplit(t.id)) { const m = document.createElement('span'); m.className = 'splitmark'; m.innerHTML = icon('columns-2'); m.title = 'In split view'; el.append(m); }
-    if (t.audible || t.muted) {
-      const snd = document.createElement('button'); snd.className = 'snd'; snd.innerHTML = icon(t.muted ? 'volume-x' : 'volume-2');
-      snd.onclick = e => { e.stopPropagation(); api.call('toggleMute', t.id); };
-      el.append(snd);
-    }
-    const x = document.createElement('button'); x.className = 'x'; x.innerHTML = icon('x'); x.title = 'Close (Ctrl+W)';
-    x.onclick = e => { e.stopPropagation(); api.call('closeTab', t.id); };
-    el.append(x);
-    el.onclick = () => api.call('activateTab', t.id);
-    el.onauxclick = e => { if (e.button === 1) api.call('closeTab', t.id); };
-    el.oncontextmenu = e => { e.preventDefault(); tabMenu(t, e); };
-    el.ondragstart = e => { dragId = t.id; el.classList.add('dragging'); e.dataTransfer!.effectAllowed = 'move'; };
-    el.ondragend = () => { dragId = null; el.classList.remove('dragging'); };
-    el.ondragover = e => { if (dragId !== null && dragId !== t.id) { e.preventDefault(); el.classList.add('dropbefore'); } };
-    el.ondragleave = () => el.classList.remove('dropbefore');
-    el.ondrop = e => { e.preventDefault(); el.classList.remove('dropbefore'); if (dragId !== null) api.call('moveTab', dragId, t.id); };
+  const animate = !spaceSwitched && !reducedMotion() && tabEls.size + tabs.length > 0 && root.isConnected;
+  const before = new Map<HTMLElement, number>();
+  if (animate) for (const el of tabEls.values()) before.set(el, el.getBoundingClientRect().top);
+  if (spaceSwitched) { for (const el of tabEls.values()) el.remove(); tabEls.clear(); root.querySelectorAll('.tab.leaving').forEach(x => x.remove()); }
+  const keep = new Set(tabs.map(t => t.id));
+  for (const [id, el] of tabEls) {
+    if (keep.has(id)) continue;
+    tabEls.delete(id);
+    if (!animate) { el.remove(); continue; }
+    el.classList.add('leaving'); el.style.pointerEvents = 'none'; el.draggable = false;
+    const h = el.offsetHeight;
+    el.animate([{ height: `${h}px`, opacity: 1, marginBottom: '0px' }, { height: '0px', opacity: 0, marginBottom: '-2px', transform: 'translateX(-8px)' }],
+      { duration: 200, easing: EASE_OUT, fill: 'forwards' }).onfinish = () => el.remove();
+  }
+  const fresh = new Set<HTMLElement>();
+  const ordered = tabs.map(t => {
+    let el = tabEls.get(t.id);
+    if (!el) { el = document.createElement('div'); tabEls.set(t.id, el); fresh.add(el); }
+    fillTab(el, t);
     return el;
-  }));
+  });
+  // Put rows in order, moving only the ones that are out of place (moving a node restarts its spinner).
+  let prev: Element | null = null;
+  for (const el of ordered) {
+    let want: Element | null = prev ? prev.nextElementSibling : root.firstElementChild;
+    while (want && want.classList.contains('leaving')) want = want.nextElementSibling;
+    if (want !== el) root.insertBefore(el, want);
+    prev = el;
+  }
+  if (!animate) return;
+  for (const el of ordered) {
+    if (fresh.has(el)) {
+      el.animate([{ height: '0px', opacity: 0, transform: 'translateX(-8px) scale(.98)' }, { height: '32px', opacity: 1, transform: 'none' }],
+        { duration: 280, easing: SPRING });
+      continue;
+    }
+    const top = before.get(el);
+    const dy = top === undefined ? 0 : top - el.getBoundingClientRect().top;
+    if (Math.abs(dy) > 1) el.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], { duration: 300, easing: SPRING });
+  }
+}
+function fillTab(el: HTMLElement, t: TabInfo) {
+  el.className = `tab${t.id === S.activeTabId ? ' active' : ''}${t.sleeping ? ' sleeping' : ''}${inSplit(t.id) ? ' insplit' : ''}${dragId === t.id ? ' dragging' : ''}`;
+  el.replaceChildren();
+  el.draggable = true;
+  el.title = `${t.title}\n${t.url}${t.sleeping ? '\n(sleeping, will reload when opened)' : ''}`;
+  el.append(favEl(t));
+  const title = document.createElement('span'); title.className = 'title'; title.textContent = t.title;
+  el.append(title);
+  if (t.risk?.level === 'danger') { const d = document.createElement('span'); d.className = 'riskdot'; el.append(d); }
+  if (inSplit(t.id)) { const m = document.createElement('span'); m.className = 'splitmark'; m.innerHTML = icon('columns-2'); m.title = 'In split view'; el.append(m); }
+  if (t.audible || t.muted) {
+    const snd = document.createElement('button'); snd.className = 'snd'; snd.innerHTML = icon(t.muted ? 'volume-x' : 'volume-2');
+    snd.title = t.muted ? 'Unmute tab' : 'Mute tab'; snd.setAttribute('aria-label', snd.title);
+    snd.onclick = e => { e.stopPropagation(); api.call('toggleMute', t.id); };
+    el.append(snd);
+  }
+  const x = document.createElement('button'); x.className = 'x'; x.innerHTML = icon('x'); x.title = 'Close (Ctrl+W)'; x.setAttribute('aria-label', `Close ${t.title}`);
+  x.onclick = e => { e.stopPropagation(); api.call('closeTab', t.id); };
+  el.append(x);
+  el.onclick = () => api.call('activateTab', t.id);
+  el.onauxclick = e => { if (e.button === 1) api.call('closeTab', t.id); };
+  el.oncontextmenu = e => { e.preventDefault(); tabMenu(t, e); };
+  el.ondragstart = e => { dragId = t.id; el.classList.add('dragging'); e.dataTransfer!.effectAllowed = 'move'; };
+  el.ondragend = () => { dragId = null; el.classList.remove('dragging'); };
+  el.ondragover = e => { if (dragId !== null && dragId !== t.id) { e.preventDefault(); el.classList.add('dropbefore'); } };
+  el.ondragleave = () => el.classList.remove('dropbefore');
+  el.ondrop = e => { e.preventDefault(); el.classList.remove('dropbefore'); if (dragId !== null) api.call('moveTab', dragId, t.id); };
+}
+{
+  const root = $('#tabs');
   root.ondragover = e => { if (dragId !== null && e.target === root) e.preventDefault(); };
   root.ondrop = e => { if (dragId !== null && e.target === root) api.call('moveTab', dragId, null); };
 }
@@ -492,8 +584,10 @@ function renderSpaces() {
     const b = document.createElement('button');
     b.className = `space${s.id === S.activeSpaceId ? ' on' : ''}`;
     b.style.setProperty('--c', s.color);
-    b.innerHTML = icon(s.icon);
+    b.innerHTML = `${icon(s.icon)}<span class="lbl">${esc(s.name)}</span>`;
     b.title = `${s.name}  (Ctrl+Alt+${i + 1})\nRight-click to edit · drop a tab here to move it`;
+    b.setAttribute('aria-label', `Space: ${s.name}`);
+    if (s.id === S.activeSpaceId) b.setAttribute('aria-current', 'true');
     b.onclick = () => api.call('switchSpace', s.id);
     b.oncontextmenu = e => { e.preventDefault(); spaceDialog(s); };
     b.ondragover = e => { if (dragId !== null) { e.preventDefault(); b.classList.add('drop'); } };
@@ -502,7 +596,7 @@ function renderSpaces() {
     return b;
   });
   const add = document.createElement('button');
-  add.className = 'space add'; add.innerHTML = icon('plus'); add.title = 'New space';
+  add.className = 'space add'; add.innerHTML = `${icon('plus')}<span class="lbl">New</span>`; add.title = 'New space'; add.setAttribute('aria-label', 'New space');
   add.onclick = () => spaceDialog();
   root.replaceChildren(...items, add);
 }
@@ -512,7 +606,7 @@ let menuEl: HTMLDivElement | null = null;
 function tabMenu(t: TabInfo, e: MouseEvent) {
   menuEl?.remove();
   const m = document.createElement('div');
-  m.className = 'modal'; m.style.cssText = `position:fixed;z-index:9;width:220px;padding:4px;left:${Math.min(e.clientX, 40)}px;top:${Math.min(e.clientY, innerHeight - 260)}px`;
+  m.className = 'modal menu'; m.style.cssText = `position:fixed;z-index:9;width:220px;padding:4px;left:${Math.min(e.clientX, 40)}px;top:${Math.min(e.clientY, innerHeight - 260)}px`;
   const item = (label: string, fn: () => void) => {
     const b = document.createElement('button'); b.className = 'row'; b.textContent = label;
     b.onclick = () => { m.remove(); fn(); }; m.append(b);
@@ -587,13 +681,13 @@ function closeFind() { find = { open: false, text: '', active: 0, matches: 0 }; 
 // ───────────────────────────── overlays ─────────────────────────────
 function showOverlay(name: NonNullable<typeof overlay>) {
   closeSuggest();
-  for (const id of ['palette', 'graph', 'security', 'dialog']) $(`#${id}`).classList.toggle('hidden', id !== name);
+  for (const id of ['palette', 'graph', 'security', 'dialog']) setShown($(`#${id}`), id === name);
   if (overlay !== name) api.call('setOverlay', true);
   overlay = name;
   splitter.classList.add('hidden');
 }
 function closeOverlay() {
-  for (const id of ['palette', 'graph', 'security', 'dialog']) $(`#${id}`).classList.add('hidden');
+  for (const id of ['palette', 'graph', 'security', 'dialog']) setShown($(`#${id}`), false);
   graph?.stop();
   stopRecording?.();
   trailDialog = false;
@@ -670,12 +764,50 @@ let graph: TrailGraph | undefined;
 let graphRange: 'session' | 'week' | 'all' = 'session';
 async function openGraph() {
   showOverlay('graph');
-  graph ??= new TrailGraph($<HTMLCanvasElement>('#graph-canvas'), {
-    colorFor: spaceColor, onOpen: url => { closeOverlay(); api.call('openUrl', url); }, onContext: showGraphMenu,
-  });
+  if (!graph) {
+    graph = new TrailGraph($<HTMLCanvasElement>('#graph-canvas'), {
+      colorFor: spaceColor, onOpen: url => { closeOverlay(); api.call('openUrl', url); }, onContext: showGraphMenu, onReplay: renderReplay,
+      onTools: renderTools, onLayout: patch => void api.call('saveGraphLayout', patch),
+    });
+    // The saved layout is read once; from then on the graph keeps its own copy up to date as it saves.
+    graph.setLayout(await api.call<LayoutMap>('getGraphLayout').catch(() => ({})));
+  }
   await loadGraph();
+  $('#graph-canvas').focus({ preventScroll: true });   // so Space sends a ripple straight away
   setTimeout(() => graph?.fit(), 900);
 }
+
+// Genesis replay controls (bottom right of the graph): play/pause, a scrubber, and the date of the page being revealed.
+const scrub = $<HTMLInputElement>('#graph-scrub');
+$('#graph-replay-exit').innerHTML = icon('x');
+function renderReplay(r: ReplayState) {
+  const btn = $('#graph-genesis');
+  const state = !r.active ? 'idle' : r.playing ? 'playing' : 'paused';
+  if (btn.dataset.state !== state) {
+    btn.dataset.state = state;
+    $('#graph-genesis .ic').innerHTML = icon(state === 'playing' ? 'pause' : 'play');
+    $('#graph-genesis .lbl').textContent = state === 'idle' ? 'Genesis' : state === 'playing' ? 'Pause' : r.pos >= r.count ? 'Replay' : 'Play';
+    btn.setAttribute('aria-label', state === 'idle' ? 'Genesis: replay the graph' : state === 'playing' ? 'Pause replay' : 'Play replay');
+  } else if (state === 'paused') $('#graph-genesis .lbl').textContent = r.pos >= r.count ? 'Replay' : 'Play';
+  $('#graph-replay').classList.toggle('active', r.active);
+  for (const id of ['#graph-scrub', '#graph-when', '#graph-replay-exit']) $(id).classList.toggle('hidden', !r.active);
+  if (!r.active) return;
+  scrub.max = String(r.count);
+  if (document.activeElement !== scrub || r.playing) scrub.value = String(r.pos);
+  scrub.style.setProperty('--p', `${(r.count ? r.pos / r.count : 0) * 100}%`);
+  const shown = Math.min(r.count, Math.ceil(r.pos));
+  const when = r.at ? new Date(r.at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+  $('#graph-when').textContent = `${shown}/${r.count}${when ? ` · ${when}` : ''}`;
+  $('#graph-when').title = r.title ?? '';
+}
+$('#graph-genesis').onclick = () => {
+  const st = $('#graph-genesis').dataset.state;
+  if (!st || st === 'idle') graph?.genesis();
+  else graph?.setReplayPlaying(st !== 'playing');
+};
+scrub.oninput = () => graph?.seek(Number(scrub.value));
+$('#graph-replay-exit').onclick = () => graph?.endReplay();
+renderReplay({ active: false, playing: false, pos: 0, count: 0 });
 async function loadGraph() {
   const d = await api.call<{ nodes: GNodeIn[]; edges: GEdgeIn[]; sessionStart: number; open: { id: number; url: string }[] }>('getTrail');
   const since = graphRange === 'session' ? d.sessionStart : graphRange === 'week' ? Date.now() - 7 * 864e5 : 0;
@@ -695,6 +827,102 @@ $('#graph-hubs').onchange = () => void loadGraph();
 $<HTMLInputElement>('#graph-search').oninput = e => graph?.setQuery((e.target as HTMLInputElement).value);
 $('#graph-close').onclick = closeOverlay;
 $('#graph-trails').onclick = () => toggleTrails();
+$('#graph-reset-layout').onclick = async () => {
+  await api.call('clearGraphLayout');
+  graph?.resetLayout();
+  setTimeout(() => graph?.fit(), 900);
+};
+
+// ───────────────────────────── graph tool cards ─────────────────────────────
+// Path finder result, and the selected page with its pin and focus controls. Rebuilt from the graph's ToolsState.
+let tools: ToolsState = {};
+let focusHops = 2;   // focus mode's default neighbourhood size
+function renderTools(t: ToolsState) {
+  tools = t;
+  const box = $('#graph-cards');
+  const had = new Set([...box.children].map(c => (c as HTMLElement).dataset.kind));
+  box.replaceChildren();
+  if (t.picking || t.path) box.append(pathCard(t));
+  if (t.focus || t.selected) box.append(nodeCard(t));
+  // a card that was already showing is updated in place, without popping in again
+  for (const c of box.children) if (had.has((c as HTMLElement).dataset.kind)) c.classList.add('still');
+}
+function card(kind: string, kicker: string, title: string, sub: string, onClose: () => void, closeLabel: string): HTMLElement {
+  const el = document.createElement('section');
+  el.className = 'gcard'; el.dataset.kind = kind;
+  el.innerHTML = `<div class="ghead"><div><span class="gkicker">${esc(kicker)}</span><b title="${esc(title)}">${esc(title)}</b>${sub ? `<span class="sub" title="${esc(sub)}">${esc(sub)}</span>` : ''}</div>
+    <button class="icon" title="${esc(closeLabel)}" aria-label="${esc(closeLabel)}">${icon('x')}</button></div>`;
+  el.querySelector<HTMLButtonElement>('.icon')!.onclick = onClose;
+  return el;
+}
+const short = (s: string, n = 28) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+function pathSummary(steps: NodeRef[]): string {
+  const k = steps.length - 1;
+  const via = steps.slice(1, -1).map(s => short(s.label, 22));
+  const viaText = !via.length ? 'direct link' : `via ${via.length > 3 ? `${via.slice(0, 2).join(' → ')} → … (+${via.length - 2})` : via.join(' → ')}`;
+  return `${k} step${k === 1 ? '' : 's'} · ${viaText}`;
+}
+function pathCard(t: ToolsState): HTMLElement {
+  if (t.picking && !t.path) {
+    const el = card('path', 'Path finder', `From ${t.picking.label}`, 'Click another page to find the shortest route. Esc cancels.', () => graph?.clearPath(), 'Cancel');
+    return el;
+  }
+  const p = t.path!;
+  const el = card('path', 'Path', p.steps ? pathSummary(p.steps) : `No path within ${p.cap} step${p.cap === 1 ? '' : 's'}`,
+    `${short(p.from.label)} → ${short(p.to.label)}`, () => graph?.clearPath(), 'Clear path (Esc)');
+  if (p.steps) {
+    const ol = document.createElement('ol');
+    ol.className = 'steps';
+    p.steps.forEach((s, i) => {
+      const li = document.createElement('li');
+      li.className = 'step'; li.tabIndex = 0; li.title = s.url ?? s.label;
+      li.innerHTML = `<i class="dot">${i}</i><span>${esc(s.label)}</span>`;
+      li.onmouseenter = li.onfocus = () => graph?.highlight(s.id);
+      ol.append(li);
+    });
+    ol.onmouseleave = () => graph?.highlight(undefined);
+    ol.addEventListener('focusout', () => graph?.highlight(undefined));
+    el.append(ol);
+  } else {
+    const w = document.createElement('div');
+    w.className = 'gwarn';
+    w.textContent = p.cap < PATH_CAP_MAX ? 'Allow more steps, or widen the range to 7 days or All.' : 'These pages are not linked in this view. Try the All range.';
+    el.append(w);
+  }
+  const row = document.createElement('div');
+  row.className = 'grow';
+  row.innerHTML = `<span class="grow-lbl">Max steps</span>
+    <span class="stepper"><button data-d="-1" aria-label="Fewer steps">${icon('minus')}</button><output>${p.cap}</output><button data-d="1" aria-label="More steps">${icon('plus')}</button></span>
+    <span class="spacer"></span><button class="btn" data-act="clear">Clear path</button>`;
+  row.querySelectorAll<HTMLButtonElement>('[data-d]').forEach(b => b.onclick = () => graph?.setPathCap(p.cap + Number(b.dataset.d)));
+  row.querySelector<HTMLButtonElement>('[data-act=clear]')!.onclick = () => graph?.clearPath();
+  el.append(row);
+  return el;
+}
+function nodeCard(t: ToolsState): HTMLElement {
+  const n = (t.focus?.center ?? t.selected)!;
+  const f = t.focus;
+  const sub = f ? `${f.count} page${f.count === 1 ? '' : 's'} within ${f.hops} hop${f.hops === 1 ? '' : 's'}` : n.hub ? 'Site' : n.url ?? '';
+  const el = card('node', f ? 'Focus' : n.hub ? 'Site' : 'Selected', n.label, sub,
+    () => { if (f) graph?.setFocus(undefined); graph?.select(undefined); }, f ? 'Show all and deselect' : 'Deselect');
+  const actions = document.createElement('div');
+  actions.className = 'grow';
+  actions.innerHTML = `<button class="btn${n.pinned ? ' on' : ''}" data-act="pin" aria-pressed="${n.pinned}" title="Pin in place (P, or double-click)">${icon(n.pinned ? 'pin-off' : 'pin')}${n.pinned ? 'Unpin' : 'Pin'}</button>
+    ${n.hub || t.picking ? '' : `<button class="btn" data-act="path" title="Then click the target page (or Shift+click)">${icon('waypoints')}Path from here</button>`}`;
+  actions.querySelector<HTMLButtonElement>('[data-act=pin]')!.onclick = () => graph?.togglePin(n.id);
+  const pb = actions.querySelector<HTMLButtonElement>('[data-act=path]');
+  if (pb) pb.onclick = () => graph?.startPath(n.id);
+  const focus = document.createElement('div');
+  focus.className = 'grow';
+  focus.innerHTML = `<span class="grow-lbl">Focus</span><div class="seg" role="group" aria-label="Neighbourhood size">${[1, 2, 3].map(h =>
+    `<button data-h="${h}" class="${f?.hops === h ? 'on' : ''}" aria-pressed="${f?.hops === h}" title="Show only pages within ${h} hop${h === 1 ? '' : 's'} (F)">${h} hop${h === 1 ? '' : 's'}</button>`).join('')}</div>
+    <span class="spacer"></span>${f ? '<button class="btn" data-act="all">Show all</button>' : ''}`;
+  focus.querySelectorAll<HTMLButtonElement>('[data-h]').forEach(b => b.onclick = () => { focusHops = Number(b.dataset.h); graph?.setFocus(n.id, focusHops); });
+  const all = focus.querySelector<HTMLButtonElement>('[data-act=all]');
+  if (all) all.onclick = () => graph?.setFocus(undefined);
+  el.append(actions, focus);
+  return el;
+}
 
 // ───────────────────────────── saved trails ─────────────────────────────
 interface TrailSummary { id: string; name: string; createdAt: number; count: number; rootTitle: string }
@@ -705,7 +933,7 @@ let trailDialog = false;   // the Save-trail dialog is up; #dialog is shown with
 function toggleTrails(on = !trailsOpen) {
   trailsOpen = on;
   if (!on) trailNotice = '';
-  $('#trails-panel').classList.toggle('hidden', !on);
+  setShown($('#trails-panel'), on);
   if (on) void renderTrails();
 }
 
@@ -748,8 +976,6 @@ async function renderTrails() {
 
 interface GraphNodeInfo { id: string; url?: string; label: string; hub: boolean }
 function showGraphMenu(n: GraphNodeInfo, x: number, y: number) {
-  if (n.hub || !n.url) return;
-  const url = n.url;
   const m = $('#graph-menu');
   m.replaceChildren();
   const item = (label: string, fn: () => void) => {
@@ -758,15 +984,24 @@ function showGraphMenu(n: GraphNodeInfo, x: number, y: number) {
     b.onclick = () => { hideGraphMenu(); fn(); };
     m.append(b);
   };
-  item('Save trail from here…', () => saveTrailDialog(n));
-  item('Open', () => { closeOverlay(); api.call('openUrl', url); });
-  item('Copy link', () => void navigator.clipboard.writeText(url));
+  // the graph selects the node before it asks for this menu, so `tools.selected` describes it
+  const pinned = tools.selected?.id === n.id && tools.selected.pinned;
+  if (!n.hub && n.url) {
+    const url = n.url;
+    if (tools.picking && tools.picking.id !== n.id) item('Find path to here', () => graph?.pathTo(n.id));
+    else item('Find path from here', () => graph?.startPath(n.id));
+    item('Save trail from here…', () => saveTrailDialog(n));
+    item('Open', () => { closeOverlay(); api.call('openUrl', url); });
+    item('Copy link', () => void navigator.clipboard.writeText(url));
+  }
+  item(pinned ? 'Unpin' : 'Pin in place', () => graph?.togglePin(n.id));
+  item(tools.focus?.center.id === n.id ? 'Show all' : 'Focus here', () => graph?.setFocus(tools.focus?.center.id === n.id ? undefined : n.id, focusHops));
   m.style.left = `${Math.max(8, Math.min(x, innerWidth - 218))}px`;
-  m.style.top = `${Math.max(8, Math.min(y, innerHeight - 120))}px`;
-  m.classList.remove('hidden');
+  m.style.top = `${Math.max(8, Math.min(y, innerHeight - m.childElementCount * 31 - 16))}px`;
+  setShown(m, true);
   setTimeout(() => document.addEventListener('click', hideGraphMenu, { once: true }));
 }
-function hideGraphMenu() { $('#graph-menu').classList.add('hidden'); }
+function hideGraphMenu() { setShown($('#graph-menu'), false); }
 
 function saveTrailDialog(n: GraphNodeInfo) {
   const body = $('#dialog-body');
@@ -790,10 +1025,10 @@ function saveTrailDialog(n: GraphNodeInfo) {
   body.querySelector<HTMLButtonElement>('#tr-cancel')!.onclick = () => hideTrailDialog();
   input.onkeydown = e => { if (e.key === 'Enter') void save(); };
   trailDialog = true;
-  $('#dialog').classList.remove('hidden');
+  setShown($('#dialog'), true);
   input.focus(); input.select();
 }
-function hideTrailDialog() { trailDialog = false; $('#dialog').classList.add('hidden'); }
+function hideTrailDialog() { trailDialog = false; setShown($('#dialog'), false); }
 
 // ───────────────────────────── Security Center ─────────────────────────────
 type Sec = 'site' | 'protection' | 'permissions' | 'extensions' | 'breach' | 'data' | 'shortcuts';
@@ -915,7 +1150,7 @@ async function renderSecurity() {
     });
     body.querySelector<HTMLButtonElement>('#exp')!.onclick = () => api.call('exportSpaces');
     body.querySelector<HTMLButtonElement>('#imp')!.onclick = () => api.call('importSpaces');
-    body.querySelector<HTMLButtonElement>('#clear-trail')!.onclick = () => { if (confirm('Clear your entire trail graph?')) api.call('clearTrail'); };
+    body.querySelector<HTMLButtonElement>('#clear-trail')!.onclick = () => { if (confirm('Clear your entire trail graph?')) { api.call('clearTrail'); graph?.setLayout({}); } };
   }
 }
 

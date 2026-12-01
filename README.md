@@ -14,6 +14,19 @@ Chromium engine · vertical tabs · isolated spaces · live Trail Graph · built
 
 > **Status: beta. Free and open source (MIT).** Downloads for Linux, Windows and macOS (Apple Silicon and Intel) are on the [releases page](https://github.com/adityaaravind/arbor/releases). Arbor collects no telemetry. The only network requests it makes in the background are update checks, which you can turn off, and the tracker filter-list download.
 
+## Welcome to Arbor
+
+Arbor is a web browser built around one idea: your browsing is not a flat list of tabs, it is a tree that grows as you explore.
+
+Every page you visit becomes a node. Every link you follow becomes a branch. Over a day or a month of research, those branches form a living map of how you got where you are, which you can open, search, replay and share. Arbor runs on the same stable Chromium engine as Chrome and Edge, so your sites, extensions and bookmarks work as you expect. Around that engine it adds the parts most browsers leave out:
+
+- **A Trail Graph** that shows how your pages connect, with paths, pins, focus mode and a replay of your session.
+- **A Security Center** that grades every site in plain language and blocks trackers, lookalike domains and risky downloads.
+- **Isolated spaces** for work, personal and anything else, each with its own logins.
+- **A calm, vertical-tab interface** with a command palette, Glance previews and side-by-side split view.
+
+Arbor is free, open source (MIT), and collects no telemetry. It is in beta: the core browsing is solid, and the design is still growing. Feedback and contributions are welcome.
+
 ## Why Arbor?
 
 I studied the most-upvoted issues and ideas in [Zen Browser](https://github.com/zen-browser/desktop). People love its calm, vertical-tab design, but they keep hitting the same walls: freezes and crashes on a fast-moving Gecko fork, no Chrome extensions, spaces that can't be exported, locked-in shortcuts, and `policies.json` getting overwritten on update.
@@ -166,7 +179,7 @@ Put it at `/etc/arbor/policies.json` (system) or `~/.config/Arbor/policies.json`
 ```bash
 npm install
 npm start          # build + run
-npm test           # phishing detector, shortcuts, trails, extension risk (75 tests)
+npm test           # phishing detector, shortcuts, trails, extension risk (106 tests)
 npm run typecheck
 npm run dist       # AppImage → release/
 ARBOR_SELFTEST=/tmp/arbor-shots npm start   # scripted UI run in a throwaway profile

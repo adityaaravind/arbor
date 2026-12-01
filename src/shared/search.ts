@@ -16,6 +16,32 @@ export const BUILTIN_ENGINES: SearchEngine[] = [
   { id: 'youtube', name: 'YouTube', url: 'https://www.youtube.com/results?search_query=%s', keyword: 'yt', builtin: true },
 ];
 
+/** Web search engines offered by the new tab picker and its first-run prompt, in display order. Site searches (Wikipedia, GitHub, YouTube) stay keyword-only. */
+export const PICKER_ENGINE_IDS = ['google', 'duckduckgo', 'bing', 'brave', 'startpage', 'ecosia', 'kagi'] as const;
+
+/** What the main process hands the new tab page so it can draw the engine picker. */
+export interface NewTabEngines {
+  engines: Pick<SearchEngine, 'id' | 'name' | 'url' | 'keyword'>[];
+  defaultId: string;
+  /** False until the user picks an engine or dismisses the first-run prompt. */
+  chosen: boolean;
+  /** The organization manages the default engine: show it, but offer no choice. */
+  locked: boolean;
+}
+
+/** The engines the picker shows: the web engines that exist, plus the current default when it is not one of them. */
+export function pickerEngines<T extends { id: string }>(engines: T[], defaultId: string): T[] {
+  const out = PICKER_ENGINE_IDS.map(id => engines.find(e => e.id === id)).filter((e): e is T => !!e);
+  const cur = engines.find(e => e.id === defaultId);
+  if (cur && !out.includes(cur)) out.push(cur);
+  return out;
+}
+
+/** JSON that is safe inside an HTML <script> element: no "<" can close the element or open a comment. */
+export function scriptJson(v: unknown): string {
+  return JSON.stringify(v).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+}
+
 const KEYWORD_RE = /^[a-z0-9!._-]{1,12}$/i;
 const SCHEME_RE = /^(https?|file|arbor|about|chrome|chrome-extension|view-source):/i;
 const LOCAL_RE = /^(localhost|\d{1,3}(\.\d{1,3}){3}|\[[0-9a-f:]+\])(:\d+)?(\/|$)/i;

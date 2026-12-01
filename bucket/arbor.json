@@ -1,12 +1,12 @@
 {
-    "version": "0.6.0-beta",
+    "version": "0.7.0-beta",
     "description": "Browser with a live trail graph and a built-in security center",
     "homepage": "https://github.com/adityaaravind/arbor",
     "license": "MIT",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/adityaaravind/arbor/releases/download/v0.6.0-beta/Arbor-0.6.0-beta-win-x64.zip",
-            "hash": "c3f3e9cded3604cfaba7a185a7f74485a8e976cbbc9a5462d2517967475cb19e"
+            "url": "https://github.com/adityaaravind/arbor/releases/download/v0.7.0-beta/Arbor-0.7.0-beta-win-x64.zip",
+            "hash": "35a2f7bb2fa4cbc344fc0c5d04b0fbd9fb7003e789b98318eee886b19c299481"
         }
     },
     "shortcuts": [

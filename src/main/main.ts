@@ -28,7 +28,8 @@ if (!app.requestSingleInstanceLock()) {
     browser = new Browser(path.join(__dirname, 'pages'), path.join(__dirname, 'ui'), path.join(__dirname, 'preload-ui.js'));
     const url = urlArg(process.argv);
     if (url) browser.openExternalUrl(url);
-    if (process.env.ARBOR_SELFTEST) void browser.selfTest(process.env.ARBOR_SELFTEST);
+    if (process.env.ARBOR_ONBOARD_SHOTS) void browser.onboardingTest(process.env.ARBOR_ONBOARD_SHOTS);
+    else if (process.env.ARBOR_SELFTEST) void browser.selfTest(process.env.ARBOR_SELFTEST);
   });
   // Pause the quit until every page is really destroyed (see Browser.shutdown).
   let pagesClosed = false;

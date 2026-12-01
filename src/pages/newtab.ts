@@ -1,19 +1,8 @@
 // New tab page script. The page has no preload and no IPC: the main process injects the engine list into
 // #arbor-engines when it serves the page, the search form posts to arbor://search, and choosing an engine
 // navigates to arbor://settings/search-engine, which the main process accepts only from this page.
-import { matchKeyword, looksLikeUrl, urlFromInput, pickerEngines, type NewTabEngines, type SearchEngine } from '../shared/search';
-
-/** Monogram colours: an icon-ish mark per engine without shipping anyone's logo. */
-const MARK: Record<string, [string, string]> = {
-  google: ['G', '#4285f4'], duckduckgo: ['D', '#de5833'], bing: ['B', '#00809d'], brave: ['B', '#fb542b'],
-  startpage: ['S', '#6573ff'], ecosia: ['E', '#2f9e6a'], kagi: ['K', '#d4911c'], wikipedia: ['W', '#6b6f78'],
-  github: ['G', '#6e5494'], youtube: ['Y', '#e62117'],
-};
-function markOf(e: { id: string; name: string }): [string, string] {
-  if (MARK[e.id]) return MARK[e.id]!;
-  let h = 0; for (const c of e.id) h = (h * 31 + c.charCodeAt(0)) % 360;
-  return [(e.name.trim()[0] ?? '?').toUpperCase(), `hsl(${h} 45% 45%)`];
-}
+import { matchKeyword, looksLikeUrl, urlFromInput, pickerEngines, engineMark as markOf, type NewTabEngines, type SearchEngine } from '../shared/search';
+import type { HomeLink, NewTabHome } from '../shared/home';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -125,10 +114,70 @@ function updateHint(): void {
 }
 input.addEventListener('input', updateHint);
 
-// The backdrop rests while the tab is in the background.
-const syncPaused = () => document.body.classList.toggle('paused', document.hidden);
-document.addEventListener('visibilitychange', syncPaused);
-syncPaused();
+// ───────── top sites, recent pages, bookmarks (from #arbor-home) ─────────
+function readHome(): NewTabHome | null {
+  try {
+    const d = JSON.parse($('arbor-home').textContent ?? '') as Partial<NewTabHome>;
+    return Array.isArray(d.top) && Array.isArray(d.recent) && Array.isArray(d.bookmarks) ? d as NewTabHome : null;
+  } catch { return null; }
+}
 
+const safeHref = (url: string) => /^https?:\/\//i.test(url) ? url : null;
+
+/** The site's favicon, or its first letter when there is none or it fails to load. */
+/** A short name for a link: its page title, or the site when the title is only an address. */
+const nameOf = (l: HomeLink) => !l.title || /^https?:\/\//i.test(l.title) ? l.host : l.title;
+
+function favicon(l: HomeLink, cls: string): HTMLElement {
+  const box = document.createElement('span'); box.className = cls; box.setAttribute('aria-hidden', 'true');
+  const letter = () => { box.replaceChildren(); box.textContent = (nameOf(l).trim()[0] ?? '?').toUpperCase(); box.classList.add('letter'); };
+  if (l.icon && (l.icon.startsWith('arbor://pages/favicon?') || l.icon.startsWith('data:image/'))) {
+    const img = document.createElement('img'); img.alt = ''; img.decoding = 'async'; img.src = l.icon;
+    img.addEventListener('error', letter, { once: true });
+    box.append(img);
+  } else letter();
+  return box;
+}
+
+function tile(l: HomeLink): HTMLLIElement | null {
+  const href = safeHref(l.url); if (!href) return null;
+  const li = document.createElement('li');
+  const a = document.createElement('a'); a.className = 'tile'; a.href = href; a.title = `${l.title}\n${l.url}`;
+  const name = document.createElement('span'); name.className = 'tname'; name.textContent = nameOf(l);
+  a.append(favicon(l, 'tfav'), name);
+  li.append(a);
+  return li;
+}
+
+function row(l: HomeLink): HTMLLIElement | null {
+  const href = safeHref(l.url); if (!href) return null;
+  const li = document.createElement('li');
+  const a = document.createElement('a'); a.className = 'lrow'; a.href = href; a.title = l.url;
+  const text = document.createElement('span'); text.className = 'ltext';
+  const t = document.createElement('span'); t.className = 'lt'; t.textContent = nameOf(l);
+  const h = document.createElement('span'); h.className = 'lh'; h.textContent = l.host;
+  text.append(t, h);
+  a.append(favicon(l, 'lfav'), text);
+  li.append(a);
+  return li;
+}
+
+function renderHome(): void {
+  const home = readHome();
+  if (!home) return;
+  const fill = (section: string, list: string, items: HomeLink[], make: (l: HomeLink) => HTMLLIElement | null) => {
+    const els = items.map(make).filter((x): x is HTMLLIElement => !!x);
+    $(list).replaceChildren(...els);
+    $(section).classList.toggle('hidden', !els.length);
+    return els.length;
+  };
+  fill('top', 'top-list', home.top, tile);
+  const r = fill('recent', 'recent-list', home.recent, row);
+  const b = fill('marks', 'marks-list', home.bookmarks, row);
+  $('lists').classList.toggle('hidden', !r && !b);
+  $('lists').classList.toggle('single', !r || !b);
+}
+
+renderHome();
 render();
 firstRun();

@@ -1,4 +1,8 @@
 import { JsonStore } from './store';
+import { nodeId } from '../shared/trails';
+import { mergeHistory, type ImportedPage } from '../shared/import';
+
+export { nodeId };
 
 export interface TrailNode {
   id: string; url: string; title: string; host: string; favicon?: string;
@@ -7,18 +11,6 @@ export interface TrailNode {
 export interface TrailEdge { from: string; to: string; kind: 'nav' | 'open'; count: number; last: number }
 
 const MAX_NODES = 3000;
-
-/** Normalizes a URL into a graph node id: drop the hash and the trailing slash. Null for non-web URLs. */
-export function nodeId(raw: string): string | null {
-  try {
-    const u = new URL(raw);
-    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
-    u.hash = '';
-    let s = u.toString();
-    if (s.endsWith('/') && u.pathname !== '/') s = s.slice(0, -1);
-    return s;
-  } catch { return null; }
-}
 
 /**
  * The Trail Graph: every page is a node, every "came from" is an edge.
@@ -68,6 +60,25 @@ export class TrailStore {
       .filter(n => n.title.toLowerCase().includes(s) || n.url.toLowerCase().includes(s))
       .sort((a, b) => b.visits * 2 + b.last / 1e11 - (a.visits * 2 + a.last / 1e11))
       .slice(0, limit);
+  }
+
+  /**
+   * Adds pages imported from another browser as trail nodes (no edges: other browsers don't record "came from"
+   * reliably). Merged in batches with a yield between them so the main process stays responsive. Idempotent.
+   * Returns how many new pages are in the trail after pruning, and how many were already there.
+   */
+  async importPages(pages: ImportedPage[], spaceId: string, onBatch?: (done: number) => void, batch = 400): Promise<{ added: number; existing: number }> {
+    const added: string[] = [];
+    let existing = 0;
+    for (let i = 0; i < pages.length; i += batch) {
+      const r = mergeHistory(this.store.data.nodes, pages.slice(i, i + batch), spaceId, nodeId);
+      added.push(...r.added); existing += r.existing;
+      onBatch?.(Math.min(pages.length, i + batch));
+      await new Promise(res => setImmediate(res));
+    }
+    this.prune();
+    this.store.save();
+    return { added: added.filter(id => this.store.data.nodes[id]).length, existing };
   }
 
   clear(): void { this.store.data = { nodes: {}, edges: {} }; this.store.save(); }

@@ -1,7 +1,7 @@
 {
   "name": "arbor",
   "productName": "Arbor",
-  "version": "0.6.0-beta",
+  "version": "0.7.0-beta",
   "description": "A graph-native, security-first browser. Your browsing as a living tree.",
   "main": "dist/main.js",
   "author": "Aditya Aravind",

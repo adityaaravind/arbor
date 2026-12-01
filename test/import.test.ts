@@ -343,6 +343,6 @@ test('detection finds browsers in a synthetic home and reports what each can giv
       ['brave', false, false, 'No default profile found.'],
       ['firefox', true, true, ''],
     ]);
-    assert.equal(found[2]!.profile, path.join(ff, 'Profiles', 'abcd1234.default-release'));
+    assert.equal(found[2]!.profile, path.posix.join(home, '.mozilla', 'firefox', 'Profiles', 'abcd1234.default-release'));
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });

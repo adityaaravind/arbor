@@ -79,6 +79,17 @@ export function trailToMarkdown(t: SavedTrail): string {
   return `# ${name}\n\n> Saved from Arbor on ${day} · ${t.nodes.length} pages\n\n${lines.join('\n')}\n`;
 }
 
+/** JSON export of a saved trail: the full trail (name, timestamps, nodes, edges) as pretty-printed JSON. */
+export function trailToJSON(t: SavedTrail): string {
+  return JSON.stringify({
+    name: t.name,
+    createdAt: new Date(t.createdAt).toISOString(),
+    rootId: t.rootId,
+    nodes: t.nodes,
+    edges: t.edges,
+  }, null, 2) + '\n';
+}
+
 /** File-name friendly version of a trail name. */
 export function slugify(s: string): string {
   return s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'trail';

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { subtree, trailToMarkdown, type TNode, type TEdge, type SavedTrail } from '../src/shared/trails';
+import { subtree, trailToMarkdown, trailToJSON, type TNode, type TEdge, type SavedTrail } from '../src/shared/trails';
 
 const node = (id: string, title = id, first = 0): TNode =>
   ({ id, url: `https://x.test/${id}`, title, host: 'x.test', spaceId: 's', visits: 1, first, last: first });
@@ -70,4 +70,21 @@ test('trailToMarkdown appends unreached nodes at depth 0', () => {
 test('trailToMarkdown escapes square brackets in titles', () => {
   const md = trailToMarkdown(trail([node('R', 'Tree [graph] theory')], []));
   assert.ok(md.includes('- [Tree \\[graph\\] theory](https://x.test/R)'), md);
+});
+
+test('trailToJSON round-trips a trail through JSON.parse', () => {
+  const nodes = [node('R', 'Root', 1000), node('A', 'Ay', 2000)];
+  const edges = [edge('R', 'A')];
+  const parsed = JSON.parse(trailToJSON(trail(nodes, edges)));
+  assert.equal(parsed.name, 'My trail');
+  assert.equal(parsed.createdAt, '2026-01-02T12:00:00.000Z');
+  assert.equal(parsed.rootId, 'R');
+  assert.deepEqual(parsed.nodes, nodes);
+  assert.deepEqual(parsed.edges, edges);
+});
+
+test('trailToJSON is pretty-printed with 2-space indent and ends with a newline', () => {
+  const json = trailToJSON(trail([node('R', 'Root')], []));
+  assert.ok(json.includes('\n  "name": "My trail",\n'), json);
+  assert.ok(json.endsWith('}\n'), json);
 });

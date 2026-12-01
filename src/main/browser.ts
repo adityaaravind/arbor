@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { JsonStore } from './store';
 import { TrailStore, nodeId } from './trail';
 import { SavedTrails } from './saved-trails';
-import { subtree, trailToMarkdown, slugify } from '../shared/trails';
+import { subtree, trailToMarkdown, trailToJSON, slugify } from '../shared/trails';
 import { Shield } from './security/shield';
 import { PermissionManager, type PromptRequest } from './security/permissions';
 import { analyzeHost, type RiskResult } from './security/lookalike';
@@ -1220,14 +1220,14 @@ export class Browser {
         if (first) this.activate(first.id);
         return spaceId;
       },
-      exportTrail: async (id: string) => {
+      exportTrail: async (id: string, format: 'md' | 'json' = 'md') => {
         const t = this.savedTrails.get(id);
         if (!t) return undefined;
         const r = await dialog.showSaveDialog(this.win, {
-          defaultPath: `${slugify(t.name)}.md`, filters: [{ name: 'Markdown', extensions: ['md'] }],
+          defaultPath: `${slugify(t.name)}.${format}`, filters: [{ name: format === 'json' ? 'JSON' : 'Markdown', extensions: [format] }],
         });
         if (!r.filePath) return undefined;
-        fs.writeFileSync(r.filePath, trailToMarkdown(t));
+        fs.writeFileSync(r.filePath, format === 'json' ? trailToJSON(t) : trailToMarkdown(t));
         return r.filePath;
       },
       copyTrailMarkdown: (id: string) => {

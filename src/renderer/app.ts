@@ -723,13 +723,14 @@ async function renderTrails() {
       <span class="muted">${t.count} pages · ${timeAgo(t.createdAt)}</span>
       <div class="actions">
         <button class="btn primary" data-act="reopen">Reopen</button>
-        <button class="btn" data-act="export">Export .md</button>
+        <button class="btn" data-act="export">Export .md</button>      <button class="btn" data-act="export-json">Export .json</button>
         <button class="btn" data-act="copy">Copy MD</button>
         <button class="btn danger" data-act="delete">Delete</button>
       </div>`;
+
     const act = (name: string) => card.querySelector<HTMLButtonElement>(`[data-act="${name}"]`)!;
     act('reopen').onclick = async () => { await api.call('reopenTrail', t.id); closeOverlay(); };
-    act('export').onclick = () => void api.call('exportTrail', t.id);
+    act('export').onclick = () => void api.call('exportTrail', t.id); act('export-json').onclick = () => void api.call('exportTrail', t.id, 'json');
     const copy = act('copy');
     copy.onclick = async () => {
       await api.call('copyTrailMarkdown', t.id);

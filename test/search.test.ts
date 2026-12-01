@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { BUILTIN_ENGINES, validateEngine, resolveSearch, looksLikeUrl, urlFromInput, rankSuggestions, type SearchEngine, type SuggestItem } from '../src/shared/search';
+import { BUILTIN_ENGINES, PICKER_ENGINE_IDS, pickerEngines, scriptJson, validateEngine, resolveSearch, looksLikeUrl, urlFromInput, rankSuggestions, type SearchEngine, type SuggestItem } from '../src/shared/search';
 
 const engines: SearchEngine[] = [
   ...BUILTIN_ENGINES,
@@ -136,4 +136,20 @@ test('rankSuggestions matches the URL without scheme or www, and ignores non-mat
   ];
   assert.deepEqual(rankSuggestions('arbor', items).map(s => s.url), ['https://www.arboretum.org/']);
   assert.deepEqual(rankSuggestions('zzz', items), []);
+});
+
+test('new tab picker: the web engines in order, plus a default that is not one of them', () => {
+  assert.deepEqual(pickerEngines(engines, 'duckduckgo').map(e => e.id), [...PICKER_ENGINE_IDS]);
+  const withCustom = pickerEngines(engines, 'custom-1').map(e => e.id);
+  assert.equal(withCustom.length, PICKER_ENGINE_IDS.length + 1);
+  assert.equal(withCustom.at(-1), 'custom-1');
+  assert.ok(PICKER_ENGINE_IDS.every(id => BUILTIN_ENGINES.some(e => e.id === id)));
+});
+
+test('scriptJson cannot break out of a <script> element and round-trips', () => {
+  const v = { name: '</script><script>alert(1)</script><!--', s: 'a\u2028b' };
+  const out = scriptJson(v);
+  assert.ok(!out.includes('<'));
+  assert.ok(!out.includes('\u2028'));
+  assert.deepEqual(JSON.parse(out), v);
 });

@@ -5,7 +5,7 @@ const NAMES = [
   'arrow-left', 'arrow-right', 'arrow-up-right', 'rotate-cw', 'x', 'plus', 'search', 'lock', 'lock-open', 'shield', 'shield-check', 'shield-alert',
   'triangle-alert', 'waypoints', 'command', 'panel-left', 'columns-2', 'volume-2', 'volume-x', 'ellipsis', 'puzzle', 'download',
   'refresh-cw', 'minus', 'square', 'copy', 'git-fork', 'bookmark', 'trash-2', 'pencil', 'external-link', 'keyboard', 'settings',
-  'eye', 'key-round', 'globe', 'pin', 'pin-off', 'moon', 'sun', 'check', 'chevron-right', 'chevron-down', 'file-down', 'clipboard',
+  'eye', 'key-round', 'globe', 'pin', 'pin-off', 'moon', 'sun', 'check', 'chevron-right', 'chevron-down', 'file-down', 'clipboard', 'play', 'pause',
   // Space icons
   'leaf', 'briefcase', 'compass', 'house', 'code', 'book-open', 'flask-conical', 'music', 'palette', 'graduation-cap', 'heart',
   'plane', 'shopping-bag', 'gamepad-2', 'sprout', 'star', 'zap', 'coffee', 'camera', 'circle',

@@ -7,6 +7,18 @@ export interface TNode {
 export interface TEdge { from: string; to: string; kind: 'nav' | 'open'; count: number; last: number }
 export interface SavedTrail { id: string; name: string; createdAt: number; rootId: string; nodes: TNode[]; edges: TEdge[] }
 
+/** Normalizes a URL into a graph node id: drop the hash and the trailing slash. Null for non-web URLs. */
+export function nodeId(raw: string): string | null {
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    u.hash = '';
+    let s = u.toString();
+    if (s.endsWith('/') && u.pathname !== '/') s = s.slice(0, -1);
+    return s;
+  } catch { return null; }
+}
+
 /**
  * Everything reachable from rootId by following edges from→to (outgoing only).
  * BFS, each node once, stopped after `limit` nodes. Root comes first.

@@ -5,6 +5,7 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src * data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self'">
   <title>Arbor</title>
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="onboarding.css">
 </head>
 <body>
   <div id="ambient" aria-hidden="true"><i></i><i></i><i></i></div>
@@ -123,6 +124,40 @@
   </div>
 
   <div id="dialog" class="overlay modal-wrap hidden"><div class="modal" id="dialog-body"></div></div>
+
+  <!-- First-run onboarding (src/renderer/onboarding.ts). Covers the whole window; the page is hidden while it is open. -->
+  <div id="onboarding" class="hidden" role="dialog" aria-modal="true" aria-labelledby="ob-title">
+    <div class="ob-amb" aria-hidden="true"><i></i><i></i><i></i></div>
+    <svg class="ob-canopy" viewBox="0 0 1200 700" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+      <g fill="none" stroke="currentColor" stroke-linecap="round">
+        <path pathLength="1" style="--d:0" d="M600 720C600 600 590 520 600 430"/>
+        <path pathLength="1" style="--d:1" d="M600 520C560 470 470 450 380 380C320 333 250 320 170 330"/>
+        <path pathLength="1" style="--d:2" d="M600 470C650 420 760 410 850 340C910 293 990 280 1060 300"/>
+        <path pathLength="1" style="--d:3" d="M380 380C360 320 380 260 330 200"/>
+        <path pathLength="1" style="--d:3" d="M850 340C880 280 860 210 910 160"/>
+        <path pathLength="1" style="--d:4" d="M600 430C600 360 640 300 620 220C610 180 620 140 600 100"/>
+        <path pathLength="1" style="--d:5" d="M620 220C560 190 520 150 470 120"/>
+        <path pathLength="1" style="--d:5" d="M170 330C130 300 100 250 60 240"/>
+      </g>
+      <g fill="currentColor">
+        <circle style="--d:2" cx="170" cy="330" r="6"/><circle style="--d:3" cx="1060" cy="300" r="6"/>
+        <circle style="--d:4" cx="330" cy="200" r="5"/><circle style="--d:4" cx="910" cy="160" r="5"/>
+        <circle style="--d:5" cx="600" cy="100" r="7"/><circle style="--d:6" cx="470" cy="120" r="4"/><circle style="--d:6" cx="60" cy="240" r="4"/>
+      </g>
+    </svg>
+    <header class="ob-top drag">
+      <ol id="ob-steps" class="ob-steps nodrag" aria-label="Setup steps"></ol>
+      <span class="sp"></span>
+      <button type="button" class="ob-skip nodrag">Skip setup</button>
+      <div class="ob-winctl nodrag">
+        <button data-win="minimize" class="winbtn" title="Minimize" aria-label="Minimize"></button>
+        <button data-win="maximize" class="winbtn" title="Maximize" aria-label="Maximize"></button>
+        <button data-win="close" class="winbtn close" title="Close" aria-label="Close window"></button>
+      </div>
+    </header>
+    <main class="ob-stage"><section id="ob-card" class="ob-card"></section></main>
+    <div id="ob-live" class="sr-only" aria-live="polite"></div>
+  </div>
   <script src="app.js"></script>
 </body>
 </html>

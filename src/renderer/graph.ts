@@ -86,7 +86,8 @@ export const PATH_CAP_MAX = 12;
 const COMET_MS = 5 * 60_000;
 const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
 /** easeOutBack: a small overshoot, so nodes pop into place rather than snapping. */
-const backOut = (t: number) => { const c = 1.6; const u = t - 1; return 1 + (c + 1) * u * u * u + c * u * u; };
+/** Growth curve for a node appearing: a plain ease-out, no overshoot. */
+const backOut = (t: number) => 1 - (1 - t) ** 3;
 const hash = (s: string) => { let h = 2166136261; for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return h >>> 0; };
 
 export class TrailGraph {
@@ -676,6 +677,16 @@ export class TrailGraph {
     this.alpha = Math.max(0.02, this.alpha * 0.985);
   }
 
+  /** The colour at zero alpha (a gradient to 'transparent' black greys out on a light background). */
+  private clear(color: string): string {
+    const c = this.ctx; const prev = c.fillStyle;
+    c.fillStyle = color; const norm = String(c.fillStyle); c.fillStyle = prev;
+    const hex = /^#([0-9a-f]{6})$/i.exec(norm);
+    if (hex) { const v = parseInt(hex[1]!, 16); return `rgba(${v >> 16},${(v >> 8) & 255},${v & 255},0)`; }
+    const fn = /^rgba?\(([^)]+)\)$/i.exec(norm);
+    return fn ? `rgba(${fn[1]!.split(',').slice(0, 3).join(',')},0)` : 'rgba(0,0,0,0)';
+  }
+
   /** A soft radial glow sprite per colour, drawn scaled under each node (much cheaper than shadowBlur). */
   private glow(color: string): HTMLCanvasElement {
     let g = this.glows.get(color);
@@ -712,7 +723,8 @@ export class TrailGraph {
     const focus = this.drag ?? this.hover;
     const bloom = (n: N) => Math.min(instant ? 1 : clamp01((now - n.born) / BLOOM_MS), this.shown(n)) * n.v;
     const TAU = Math.PI * 2;
-    const glowK = parseFloat(P.glow) || 0.5;
+    const glowParsed = parseFloat(P.glow);
+    const glowK = Number.isFinite(glowParsed) ? glowParsed : 0.5; // 0 (the neumorphic theme) turns node glows off
     const additive = P.blend === 'lighter' ? 'lighter' : 'source-over';
     // visible world rect, for culling
     const pad = 60 / s;
@@ -761,12 +773,10 @@ export class TrailGraph {
         c.stroke();
       }
       if (e.p > 0.01) {
-        // path finder: a solid accent line over a soft, wide glow
+        // path finder: a solid accent line over a faint, wider band
         c.setLineDash([]);
         c.strokeStyle = P.accent;
-        c.globalCompositeOperation = additive;
-        c.lineWidth = 7 / s; c.globalAlpha = show * e.p * 0.16; c.stroke();
-        c.globalCompositeOperation = 'source-over';
+        c.lineWidth = 5 / s; c.globalAlpha = show * e.p * 0.12; c.stroke();
         c.lineWidth = 2.2 / s; c.globalAlpha = show * e.p * 0.95; c.stroke();
       }
     }
@@ -783,12 +793,12 @@ export class TrailGraph {
       let dx = n.x - (n.tailFrom?.x ?? 0), dy = n.y - (n.tailFrom?.y ?? 0);
       const d = Math.hypot(dx, dy);
       if (d < 0.01) { dx = 0; dy = 1; } else { dx /= d; dy /= d; }
-      const len = n.r * (2.2 + 3.6 * fresh) * b, w = n.r * 0.5;
+      const len = n.r * (1.8 + 2.4 * fresh) * b, w = n.r * 0.35;
       const tx = n.x + dx * len, ty = n.y + dy * len;
       const g = c.createLinearGradient(n.x, n.y, tx, ty);
-      g.addColorStop(0, n.color); g.addColorStop(1, 'rgba(0,0,0,0)');
+      g.addColorStop(0, n.color); g.addColorStop(1, this.clear(n.color)); // fade to the same hue, not to black
       c.fillStyle = g;
-      c.globalAlpha = (0.16 + 0.34 * fresh) * n.f;
+      c.globalAlpha = (0.1 + 0.2 * fresh) * n.f;
       c.beginPath();
       c.moveTo(n.x - dy * w, n.y + dx * w);
       c.quadraticCurveTo(n.x + dx * len * 0.55 - dy * w * 0.5, n.y + dy * len * 0.55 + dx * w * 0.5, tx, ty);
@@ -801,7 +811,6 @@ export class TrailGraph {
       c.globalCompositeOperation = additive;
       for (const rp of this.ripples) {
         const front = (now - rp.start) / HOP_MS;
-        const glow = this.glow(rp.color);
         for (const e of this.edges) {
           const ha = rp.hops.get(e.a), hb = rp.hops.get(e.b);
           if (ha === undefined || hb === undefined || ha === hb) continue;
@@ -818,9 +827,10 @@ export class TrailGraph {
           if (u <= 1) {
             const t = ha < hb ? u : 1 - u, it = 1 - t;
             const px = it * it * e.a.x + 2 * it * t * cx + t * t * e.b.x, py = it * it * e.a.y + 2 * it * t * cy + t * t * e.b.y;
-            const size = Math.max(14, 22 / s);
+            // the pulse itself: a small solid dot (no glow sprite)
             c.globalAlpha = show * Math.min(1, 1.2 - u * 0.4);
-            c.drawImage(glow, px - size / 2, py - size / 2, size, size);
+            c.fillStyle = rp.color;
+            c.beginPath(); c.arc(px, py, Math.max(2.5 / s, 2), 0, TAU); c.fill();
           }
         }
         for (const n of this.nodes) {
@@ -836,9 +846,9 @@ export class TrailGraph {
       c.globalCompositeOperation = 'source-over';
     }
 
-    // glows (additive in the dark theme); site hubs get a wide star halo
+    // glows (additive in the dark theme); site hubs get a wide star halo. Off when --graph-glow is 0.
     c.globalCompositeOperation = additive;
-    for (const n of this.nodes) {
+    if (glowK > 0) for (const n of this.nodes) {
       if (!visible(n)) continue;
       const b = bloom(n);
       if (b <= 0) continue;
@@ -872,8 +882,6 @@ export class TrailGraph {
         c.globalAlpha = base * 0.9;
         c.strokeStyle = star; c.lineWidth = 1.4 / s; c.stroke();
         c.beginPath(); c.arc(n.x, n.y, Math.max(1.4, r * 0.42), 0, TAU); c.fillStyle = star; c.fill();
-        c.globalAlpha = base * 0.85;
-        c.beginPath(); c.arc(n.x, n.y, Math.max(0.9, r * 0.2), 0, TAU); c.fillStyle = '#ffffff'; c.fill();
         continue;
       }
       c.fillStyle = n.color;
@@ -889,7 +897,8 @@ export class TrailGraph {
       }
       if (n.open) { c.strokeStyle = P.ring; c.globalAlpha *= 0.85; c.lineWidth = 1.4 / s; c.beginPath(); c.arc(n.x, n.y, r + 2.6 / s, 0, TAU); c.stroke(); }
       if (n.current) {
-        c.globalAlpha = n.f * b * 0.5; c.strokeStyle = n.color; c.lineWidth = 1.2 / s;
+        // the active page: a solid accent ring, clearly separate from the open-tab ring (its label is bold too)
+        c.globalAlpha = n.f * b; c.strokeStyle = P.accent; c.lineWidth = 2.2 / s;
         c.beginPath(); c.arc(n.x, n.y, r + 6 / s, 0, TAU); c.stroke();
       }
       // genesis: a page that has just appeared sends out one soft ring
@@ -931,7 +940,7 @@ export class TrailGraph {
     for (const n of this.nodes) {
       const a = n.la * n.f * bloom(n);
       if (a < 0.02 || !visible(n)) continue;
-      const isFocus = n === focus;
+      const isFocus = n === focus || n.current;
       const sx = n.x * s + this.ox, sy = n.y * s + this.oy + n.r * s * (1 + 0.16 * n.lit) + 6 + (1 - n.la) * 5;
       c.font = isFocus ? '600 12px Geist, system-ui, sans-serif' : n.hub ? '600 10.5px Geist, system-ui, sans-serif' : '500 11px Geist, system-ui, sans-serif';
       const t = n.label.length > 42 ? `${n.label.slice(0, 40)}…` : n.label;

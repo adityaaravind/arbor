@@ -19,6 +19,18 @@ export const BUILTIN_ENGINES: SearchEngine[] = [
 /** Web search engines offered by the new tab picker and its first-run prompt, in display order. Site searches (Wikipedia, GitHub, YouTube) stay keyword-only. */
 export const PICKER_ENGINE_IDS = ['google', 'duckduckgo', 'bing', 'brave', 'startpage', 'ecosia', 'kagi'] as const;
 
+/** Monogram colours: an icon-ish mark per engine without shipping anyone's logo. */
+const ENGINE_MARK: Record<string, [string, string]> = {
+  google: ['G', '#4285f4'], duckduckgo: ['D', '#de5833'], bing: ['B', '#00809d'], brave: ['B', '#fb542b'],
+  startpage: ['S', '#6573ff'], ecosia: ['E', '#2f9e6a'], kagi: ['K', '#d4911c'], wikipedia: ['W', '#6b6f78'],
+  github: ['G', '#6e5494'], youtube: ['Y', '#e62117'],
+};
+export function engineMark(e: { id: string; name: string }): [string, string] {
+  if (ENGINE_MARK[e.id]) return ENGINE_MARK[e.id]!;
+  let h = 0; for (const c of e.id) h = (h * 31 + c.charCodeAt(0)) % 360;
+  return [(e.name.trim()[0] ?? '?').toUpperCase(), `hsl(${h} 45% 45%)`];
+}
+
 /** What the main process hands the new tab page so it can draw the engine picker. */
 export interface NewTabEngines {
   engines: Pick<SearchEngine, 'id' | 'name' | 'url' | 'keyword'>[];

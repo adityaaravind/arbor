@@ -3,6 +3,8 @@ import type { LayoutMap } from '../shared/graph-tools';
 import { accelFrom, formatAccel } from '../shared/accel';
 import { statusText, type UpdateStatus } from '../shared/update';
 import { ICONS, SPACE_ICONS } from './icons';
+import { createOnboarding } from './onboarding';
+import type { Bookmark } from '../shared/import';
 
 // ───────────────────────────── bridge types ─────────────────────────────
 interface Space { id: string; name: string; color: string; icon: string }
@@ -14,7 +16,7 @@ interface TabInfo {
 }
 interface State {
   spaces: Space[]; activeSpaceId: string; activeTabId?: number; tabs: TabInfo[];
-  settings: { httpsOnly: boolean; blockTrackers: boolean; phishingProtection: boolean; searchEngine: string; compact: boolean; siteAllowlist: string[]; httpsExceptions: string[]; autoUpdate: boolean; theme: Theme };
+  settings: { httpsOnly: boolean; blockTrackers: boolean; phishingProtection: boolean; searchEngine: string; compact: boolean; siteAllowlist: string[]; httpsExceptions: string[]; autoUpdate: boolean; theme: Theme; firstRunDone?: boolean };
   /** The effective theme: the setting, or the OS when the setting is 'system'. */
   dark: boolean;
   split?: { a: number; b: number; ratio: number }; glanceOpen: boolean;
@@ -39,7 +41,7 @@ const esc = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt
 // ───────────────────────────── motion helpers ─────────────────────────────
 const motionQuery = matchMedia('(prefers-reduced-motion: reduce)');
 const reducedMotion = () => motionQuery.matches;
-const SPRING = 'cubic-bezier(.34, 1.45, .5, 1)';
+const SPRING = 'cubic-bezier(.22, 1, .36, 1)'; // no overshoot: chrome motion is 120-180ms ease-out
 const EASE_OUT = 'cubic-bezier(.22, 1, .36, 1)';
 const CLOSE_MS = 140;
 const closeTimers = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>();
@@ -68,7 +70,7 @@ syncPaused();
 let S: State;
 let permQueue: PermissionPrompt[] = [];
 let find: { open: boolean; text: string; active: number; matches: number } = { open: false, text: '', active: 0, matches: 0 };
-let overlay: 'palette' | 'graph' | 'security' | 'dialog' | null = null;
+let overlay: 'palette' | 'graph' | 'security' | 'dialog' | 'onboarding' | null = null;
 let lastInset = -1;
 let U: UpdateStatus | undefined;   // latest update status from the main process
 const NEWTAB = 'arbor://pages/newtab.html';
@@ -282,6 +284,8 @@ async function chooseSuggest(it: Suggestion) {
 }
 
 document.addEventListener('keydown', e => {
+  // Onboarding covers everything; Escape is its own business (it closes only a re-run).
+  if (overlay === 'onboarding') { if (e.key === 'Escape') { e.preventDefault(); onboarding.escape(); } return; }
   // The Save-trail dialog sits on top of the graph: Escape closes only it.
   if (e.key === 'Escape' && trailDialog) { e.preventDefault(); hideTrailDialog(); }
   else if (e.key === 'Escape' && isShown($('#graph-menu'))) { hideGraphMenu(); }
@@ -292,8 +296,9 @@ document.addEventListener('keydown', e => {
 });
 
 // ───────────────────────────── render ─────────────────────────────
-api.on('state', (s: State) => { S = s; render(); });
+api.on('state', (s: State) => { S = s; render(); maybeOnboard(); });
 api.on('command', (c: string) => {
+  if (overlay === 'onboarding') return;   // shortcuts wait until setup is finished or skipped
   if (c === 'focus-url') { if (S.settings.compact) peek(); focusUrl(); }
   else if (c === 'palette') openPalette();
   else if (c === 'graph') overlay === 'graph' ? closeOverlay() : openGraph();
@@ -308,7 +313,23 @@ api.on('update', (s: UpdateStatus) => {
   if (overlay === 'security' && secTab === 'protection') void renderSecurity();
 });
 void api.call<UpdateStatus>('updateStatus').then(s => { U = s; renderUpdatePill(); });
-void api.call<State>('getState').then(s => { S = s; render(); });
+void api.call<State>('getState').then(s => { S = s; render(); maybeOnboard(); });
+
+// ───────────────────────────── onboarding ─────────────────────────────
+const onboarding = createOnboarding({
+  api, icon, esc,
+  onActive: on => {
+    if (on) { if (overlay && overlay !== 'onboarding') closeOverlay(); closeSuggest(); overlay = 'onboarding'; api.call('setOverlay', true); }
+    else if (overlay === 'onboarding') { overlay = null; api.call('setOverlay', false); renderSplitter(); }
+  },
+});
+/** Opens onboarding once at startup on a fresh profile (the main process decides firstRunDone). */
+let onboardChecked = false;
+function maybeOnboard() {
+  if (onboardChecked || !S) return;
+  onboardChecked = true;
+  if (S.settings.firstRunDone === false) void onboarding.open('welcome');
+}
 void renderActions();
 
 function peek() { document.body.classList.add('peek'); api.call('setPeek', true); }
@@ -487,7 +508,7 @@ function renderTabs(tabs: TabInfo[], spaceSwitched = false) {
     el.classList.add('leaving'); el.style.pointerEvents = 'none'; el.draggable = false;
     const h = el.offsetHeight;
     el.animate([{ height: `${h}px`, opacity: 1, marginBottom: '0px' }, { height: '0px', opacity: 0, marginBottom: '-2px', transform: 'translateX(-8px)' }],
-      { duration: 200, easing: EASE_OUT, fill: 'forwards' }).onfinish = () => el.remove();
+      { duration: 160, easing: EASE_OUT, fill: 'forwards' }).onfinish = () => el.remove();
   }
   const fresh = new Set<HTMLElement>();
   const ordered = tabs.map(t => {
@@ -508,12 +529,12 @@ function renderTabs(tabs: TabInfo[], spaceSwitched = false) {
   for (const el of ordered) {
     if (fresh.has(el)) {
       el.animate([{ height: '0px', opacity: 0, transform: 'translateX(-8px) scale(.98)' }, { height: '32px', opacity: 1, transform: 'none' }],
-        { duration: 280, easing: SPRING });
+        { duration: 180, easing: SPRING });
       continue;
     }
     const top = before.get(el);
     const dy = top === undefined ? 0 : top - el.getBoundingClientRect().top;
-    if (Math.abs(dy) > 1) el.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], { duration: 300, easing: SPRING });
+    if (Math.abs(dy) > 1) el.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], { duration: 180, easing: SPRING });
   }
 }
 function fillTab(el: HTMLElement, t: TabInfo) {
@@ -645,6 +666,7 @@ function renderBanners() {
     mk('warn', `<b>${esc(host)}</b> doesn't support a secure connection. Anything you send could be seen by others on your network.`,
       [['Continue on HTTP', '', () => api.call('continueHttp')]]);
   }
+  if (notice) mk('', `${icon('bookmark')} ${esc(notice)}`, []).setAttribute('role', 'status');
   const p = permQueue[0];
   if (p) {
     const b = mk('', `<b>${esc(p.origin.replace(/^https?:\/\//, ''))}</b> wants to ${esc(p.detail)}. <label class="check" style="display:inline-flex;margin-left:8px"><input type="checkbox" id="perm-remember" checked> Remember</label>`, [
@@ -720,11 +742,35 @@ const COMMANDS: [string, string, () => void][] = [
   ['Chrome Web Store', '', () => api.call('openWebStore')],
   ['Find in page', 'find', () => openFind()],
   ['Check for updates', '', () => api.call('checkForUpdates')],
+  ['Bookmarks', '', () => openBookmarks()],
+  ['Bookmark this page', '', () => void bookmarkActive()],
+  ['Import bookmarks and history from another browser', '', () => void onboarding.open('import', true)],
+  ['Run setup again', '', () => void onboarding.open('welcome', true)],
 ];
 const hintFor = (id: string) => (id && id in keymapCache ? formatAccel(keymapCache[id]!) : '');
 let pItems: PItem[] = []; let pSel = 0;
 const pInput = $<HTMLInputElement>('#palette-input');
-function openPalette() { showOverlay('palette'); pInput.value = ''; void refreshKeymap().then(updatePalette); pInput.focus(); }
+/** 'bookmarks' turns the palette into the Bookmarks list: every bookmark, filtered as you type. */
+let pMode: 'all' | 'bookmarks' = 'all';
+function openPalette(mode: 'all' | 'bookmarks' = 'all') {
+  pMode = mode;
+  showOverlay('palette'); pInput.value = '';
+  pInput.placeholder = mode === 'bookmarks' ? 'Search bookmarks…' : 'Search tabs, history, or type a command…';
+  void refreshKeymap().then(updatePalette); pInput.focus();
+}
+function openBookmarks() { openPalette('bookmarks'); }
+async function bookmarkActive() {
+  const r = await api.call<{ ok: boolean; message: string }>('bookmarkActive');
+  showNotice(r.message);
+}
+/** A short-lived banner above the page (bookmark added, and so on). Banners push the page down, so it stays visible. */
+let notice: string | null = null;
+let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+function showNotice(text: string) {
+  notice = text; renderBanners();
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => { notice = null; renderBanners(); }, 2600);
+}
 $('#palette').addEventListener('mousedown', e => { if (e.target === e.currentTarget) closeOverlay(); });
 pInput.oninput = () => void updatePalette();
 pInput.onkeydown = e => {
@@ -734,10 +780,21 @@ pInput.onkeydown = e => {
 function runP(it?: PItem) { if (!it) return; closeOverlay(); it.run(); }
 async function updatePalette() {
   const q = pInput.value.trim();
-  const r = await api.call<{ tabs: { id: number; title: string; url: string; favicon?: string; spaceId: string }[]; history: GNodeIn[] }>('palette', q);
+  if (pMode === 'bookmarks') {
+    const b = await api.call<{ items: Bookmark[]; total: number }>('listBookmarks', q);
+    const items: (PItem & { group: string })[] = b.items.map(x => ({
+      group: b.total ? `Bookmarks · ${b.total.toLocaleString()}` : 'Bookmarks', label: x.title, sub: x.folder ? `${x.folder} · ${x.url}` : x.url, icon: 'bookmark',
+      run: () => api.call('openUrl', x.url),
+    }));
+    if (!items.length) items.push({ group: 'Bookmarks', label: b.total ? 'No bookmarks match.' : 'No bookmarks yet. Import them from another browser', icon: 'download', run: () => void onboarding.open('import', true) });
+    pItems = items; pSel = 0; drawPalette(items);
+    return;
+  }
+  const r = await api.call<{ tabs: { id: number; title: string; url: string; favicon?: string; spaceId: string }[]; history: GNodeIn[]; bookmarks: Bookmark[] }>('palette', q);
   const items: (PItem & { group: string })[] = [];
   if (q) items.push({ group: 'Go', label: `${/\s/.test(q) || !q.includes('.') ? 'Search for' : 'Open'} “${q}”`, icon: 'search', run: () => api.call('newTab', q) });
   for (const t of r.tabs) items.push({ group: 'Open tabs', label: t.title, sub: t.url, fav: t.favicon, run: () => api.call('activateTab', t.id) });
+  for (const b of r.bookmarks ?? []) items.push({ group: 'Bookmarks', label: b.title, sub: b.url, icon: 'bookmark', run: () => api.call('openUrl', b.url) });
   for (const h of r.history.filter(h => !r.tabs.some(t => t.url === h.url))) items.push({ group: 'From your trail', label: h.title, sub: h.url, fav: h.favicon, icon: 'globe', run: () => api.call('openUrl', h.url) });
   const trails = (await api.call<TrailSummary[]>('listTrails')).filter(t => !q || t.name.toLowerCase().includes(q.toLowerCase())).slice(0, 5);
   for (const t of trails) items.push({ group: 'Saved trails', label: t.name, icon: 'bookmark', sub: `${t.count} pages`, run: () => void api.call('reopenTrail', t.id) });
@@ -1142,7 +1199,16 @@ async function renderSecurity() {
         ${S.spaces.map(s => `<div class="kv"><span style="display:flex;align-items:center;gap:8px;color:var(--fg)"><span style="color:${s.color};display:grid">${icon(s.icon)}</span>${esc(s.name)}</span><span class="muted">${S.tabs.filter(t => t.spaceId === s.id).length} tabs</span></div>`).join('')}
         <div class="actions"><button class="btn" id="exp">Export spaces</button><button class="btn" id="imp">Import spaces</button></div></div>
       <div class="sec"><h3>Trail graph data</h3><p>Your trail is stored only on this device.</p>
-        <div class="actions"><button class="btn danger" id="clear-trail">Clear trail history</button></div></div></div>`;
+        <div class="actions"><button class="btn danger" id="clear-trail">Clear trail history</button></div></div>
+      <div class="sec"><h3>Bookmarks &amp; import</h3><p>Bring bookmarks and history over from Chrome, Chromium, Brave, Edge, Vivaldi or Firefox. Passwords and logins are never imported.</p>
+        <div class="kv"><span>Bookmarks</span><span id="bm-count">…</span></div>
+        <div class="actions"><button class="btn" id="show-bm">Show bookmarks</button><button class="btn" id="imp-browser">Import from another browser</button></div></div>
+      <div class="sec"><h3>Setup</h3><p>Walk through the welcome, search engine and import steps again.</p>
+        <div class="actions"><button class="btn" id="rerun-setup">Run setup again</button></div></div></div>`;
+    void api.call<{ total: number }>('listBookmarks', '').then(b => { const c = body.querySelector('#bm-count'); if (c) c.textContent = b.total.toLocaleString(); });
+    body.querySelector<HTMLButtonElement>('#show-bm')!.onclick = () => openBookmarks();
+    body.querySelector<HTMLButtonElement>('#imp-browser')!.onclick = () => void onboarding.open('import', true);
+    body.querySelector<HTMLButtonElement>('#rerun-setup')!.onclick = () => void onboarding.open('welcome', true);
     body.querySelectorAll<HTMLButtonElement>('[data-theme-set]').forEach(b => b.onclick = () => {
       const t = b.dataset.themeSet as Theme;
       body.querySelectorAll<HTMLButtonElement>('[data-theme-set]').forEach(x => { const on = x === b; x.classList.toggle('on', on); x.setAttribute('aria-pressed', String(on)); });

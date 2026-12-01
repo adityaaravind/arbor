@@ -9,36 +9,43 @@
   <link rel="stylesheet" href="newtab.css">
 </head>
 <body>
-  <!-- Ambient backdrop: the same drifting colour field as the browser chrome, plus a faint tree that grows in once. -->
-  <div id="ambient" aria-hidden="true"><i></i><i></i><i></i></div>
+  <!-- A faint tree behind the page, drawn once. -->
   <svg class="canopy" viewBox="0 0 1200 700" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
     <g fill="none" stroke="currentColor" stroke-linecap="round">
-      <path pathLength="1" style="--d:0" d="M600 720C600 600 590 520 600 430"/>
-      <path pathLength="1" style="--d:1" d="M600 520C560 470 470 450 380 380C320 333 250 320 170 330"/>
-      <path pathLength="1" style="--d:2" d="M600 470C650 420 760 410 850 340C910 293 990 280 1060 300"/>
-      <path pathLength="1" style="--d:3" d="M380 380C360 320 380 260 330 200"/>
-      <path pathLength="1" style="--d:3" d="M850 340C880 280 860 210 910 160"/>
-      <path pathLength="1" style="--d:4" d="M600 430C600 360 640 300 620 220C610 180 620 140 600 100"/>
-      <path pathLength="1" style="--d:5" d="M620 220C560 190 520 150 470 120"/>
-      <path pathLength="1" style="--d:5" d="M170 330C130 300 100 250 60 240"/>
+      <path d="M600 720C600 600 590 520 600 430"/>
+      <path d="M600 520C560 470 470 450 380 380C320 333 250 320 170 330"/>
+      <path d="M600 470C650 420 760 410 850 340C910 293 990 280 1060 300"/>
+      <path d="M380 380C360 320 380 260 330 200"/>
+      <path d="M850 340C880 280 860 210 910 160"/>
+      <path d="M600 430C600 360 640 300 620 220C610 180 620 140 600 100"/>
+      <path d="M620 220C560 190 520 150 470 120"/>
+      <path d="M170 330C130 300 100 250 60 240"/>
     </g>
     <g fill="currentColor">
-      <circle style="--d:2" cx="170" cy="330" r="6"/><circle style="--d:3" cx="1060" cy="300" r="6"/>
-      <circle style="--d:4" cx="330" cy="200" r="5"/><circle style="--d:4" cx="910" cy="160" r="5"/>
-      <circle style="--d:5" cx="600" cy="100" r="7"/><circle style="--d:6" cx="470" cy="120" r="4"/><circle style="--d:6" cx="60" cy="240" r="4"/>
+      <circle cx="170" cy="330" r="6"/><circle cx="1060" cy="300" r="6"/>
+      <circle cx="330" cy="200" r="5"/><circle cx="910" cy="160" r="5"/>
+      <circle cx="600" cy="100" r="7"/><circle cx="470" cy="120" r="4"/><circle cx="60" cy="240" r="4"/>
     </g>
   </svg>
 
   <main>
-    <section class="hero">
+    <header class="hero">
       <div class="brand rise" style="--d:0">
-        <svg class="mark" viewBox="96 80 320 360" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="20" stroke-linecap="round"><path d="M256 398V250"/><path d="M256 296C256 248 214 236 170 206"/><path d="M256 262C256 222 298 206 342 178"/><path d="M256 250V146"/></g><circle cx="256" cy="398" r="26"/><circle cx="170" cy="206" r="30"/><circle cx="342" cy="178" r="30"/><circle cx="256" cy="128" r="34"/></svg>
+        <span class="mark-well" aria-hidden="true">
+          <svg class="mark" viewBox="96 80 320 360">
+            <g fill="none" stroke="currentColor" stroke-width="20" stroke-linecap="round">
+              <path pathLength="1" style="--s:0" d="M256 398V250"/><path pathLength="1" style="--s:1" d="M256 296C256 248 214 236 170 206"/>
+              <path pathLength="1" style="--s:1" d="M256 262C256 222 298 206 342 178"/><path pathLength="1" style="--s:2" d="M256 250V146"/>
+            </g>
+            <circle style="--s:0" cx="256" cy="398" r="26"/><circle style="--s:2" cx="170" cy="206" r="30"/><circle style="--s:2" cx="342" cy="178" r="30"/><circle style="--s:3" cx="256" cy="128" r="34"/>
+          </svg>
+        </span>
         <span class="word">Arbor</span>
       </div>
       <h1 class="pitch rise" style="--d:1">Your browsing, grown into a living tree.</h1>
-      <p class="sub rise" style="--d:2">Every link you follow becomes a branch you can see, search and come back to. Security you can actually read comes built in.</p>
+      <p class="sub rise" style="--d:2">Every link you follow becomes a branch you can see, search and come back to.</p>
 
-      <div id="firstrun" class="firstrun glass hidden" role="region" aria-labelledby="fr-title">
+      <div id="firstrun" class="firstrun raised hidden" role="region" aria-labelledby="fr-title">
         <div class="fr-head">
           <b id="fr-title">Which search engine do you want?</b>
           <button type="button" id="fr-dismiss" class="fr-x" aria-label="Dismiss">
@@ -49,7 +56,7 @@
         <div id="fr-engines" class="fr-engines"></div>
       </div>
 
-      <form id="search" class="search glass rise" style="--d:3" action="arbor://search" method="get" role="search">
+      <form id="search" class="search rise" style="--d:3" action="arbor://search" method="get" role="search">
         <span id="engmark" class="emark" aria-hidden="true">
           <svg viewBox="0 0 24 24" class="i"><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></svg>
         </span>
@@ -58,37 +65,53 @@
       </form>
       <div id="hint" class="hint" aria-live="polite"></div>
       <div id="engines" class="engines rise" style="--d:4" role="radiogroup" aria-label="Default search engine"></div>
+    </header>
 
-      <div class="keys rise" style="--d:5" aria-label="Keyboard shortcuts">
-        <span><kbd>Ctrl K</kbd>Command palette</span>
-        <span><kbd>Ctrl ⇧ G</kbd>Trail Graph</span>
-        <span><kbd>Ctrl ⇧ S</kbd>Security Center</span>
-        <span><kbd>⇧ Click</kbd>Glance</span>
-      </div>
+    <!-- Filled from this space's trail; hidden when there is nothing to show. -->
+    <section id="top" class="top rise hidden" style="--d:5" aria-labelledby="top-title">
+      <h2 id="top-title" class="label">Top sites</h2>
+      <ul id="top-list" class="tiles"></ul>
     </section>
 
+    <div id="lists" class="lists rise hidden" style="--d:6">
+      <section id="recent" class="list raised hidden" aria-labelledby="recent-title">
+        <h2 id="recent-title" class="list-head">
+          <svg viewBox="0 0 24 24" class="i" aria-hidden="true"><circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v1a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V9"/><path d="M12 12v3"/></svg>
+          Recent
+        </h2>
+        <ul id="recent-list"></ul>
+      </section>
+      <section id="marks" class="list raised hidden" aria-labelledby="marks-title">
+        <h2 id="marks-title" class="list-head">
+          <svg viewBox="0 0 24 24" class="i" aria-hidden="true"><path d="M17 3a2 2 0 0 1 2 2v15a1 1 0 0 1-1.496.868l-4.512-2.578a2 2 0 0 0-1.984 0l-4.512 2.578A1 1 0 0 1 5 20V5a2 2 0 0 1 2-2z"/></svg>
+          Bookmarks
+        </h2>
+        <ul id="marks-list"></ul>
+      </section>
+    </div>
+
     <section class="features" aria-labelledby="feat-title">
-      <h2 id="feat-title" class="rise" style="--d:6">What makes Arbor different</h2>
+      <h2 id="feat-title" class="label rise" style="--d:7">What makes Arbor different</h2>
       <div class="cards">
-        <article class="card glass rise" style="--d:7">
+        <article class="card raised rise" style="--d:8">
           <span class="badge" aria-hidden="true"><svg viewBox="0 0 24 24" class="i"><path d="m10.586 5.414-5.172 5.172"/><path d="m18.586 13.414-5.172 5.172"/><path d="M6 12h12"/><circle cx="12" cy="20" r="2"/><circle cx="12" cy="4" r="2"/><circle cx="20" cy="12" r="2"/><circle cx="4" cy="12" r="2"/></svg></span>
           <h3>Trail Graph</h3>
-          <p>Every page you visit is a node, and every link is a “came from” edge. Pages cluster around their site, so a research session turns into a map you can filter, search and reopen.</p>
+          <p>Every page you visit is a node, and every “came from” is an edge. Pages cluster around their site, so a research session grows into a map you can filter, search and reopen.</p>
           <span class="meta"><kbd>Ctrl ⇧ G</kbd></span>
         </article>
-        <article class="card glass rise" style="--d:8">
+        <article class="card raised rise" style="--d:9">
           <span class="badge" aria-hidden="true"><svg viewBox="0 0 24 24" class="i"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg></span>
           <h3>Security Center</h3>
-          <p>An A–F shield grade for each site, HTTPS-only upgrades, on-device phishing and lookalike-domain warnings, tracker blocking, and a password breach check that sends only 5 characters of a hash.</p>
+          <p>An A–F shield grade for each site in plain language, HTTPS-only upgrades, on-device lookalike-domain warnings, tracker blocking, and a breach check that sends only 5 characters of a hash.</p>
           <span class="meta"><kbd>Ctrl ⇧ S</kbd></span>
         </article>
-        <article class="card glass rise" style="--d:9">
+        <article class="card raised rise" style="--d:10">
           <span class="badge" aria-hidden="true"><svg viewBox="0 0 24 24" class="i"><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"/><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"/><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"/></svg></span>
           <h3>Spaces</h3>
-          <p>Each space is its own cookie jar, so Work logins never see Personal browsing. Switch spaces from the sidebar and the whole window takes on that space’s colour.</p>
+          <p>Each space is its own cookie jar, so Work logins never see Personal browsing. Switch spaces from the sidebar and the window takes on that space’s colour.</p>
           <span class="meta"><kbd>Ctrl Alt 1</kbd><kbd>2</kbd><kbd>3</kbd></span>
         </article>
-        <article class="card glass rise" style="--d:10">
+        <article class="card raised rise" style="--d:11">
           <span class="badge" aria-hidden="true"><svg viewBox="0 0 24 24" class="i"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M12 3v18"/></svg></span>
           <h3>Glance &amp; Split view</h3>
           <p>Shift-click a link to preview it over your page. Keep it as a tab with Ctrl+Enter, open it side by side with Ctrl+Shift+Enter, or press Esc to let it go.</p>
@@ -97,11 +120,19 @@
       </div>
     </section>
 
-    <footer class="foot rise" style="--d:11">Free and open source · No telemetry · Your trail stays on this device</footer>
+    <div class="keys rise" style="--d:12" aria-label="Keyboard shortcuts">
+      <span><kbd>Ctrl K</kbd>Command palette</span>
+      <span><kbd>Ctrl ⇧ G</kbd>Trail Graph</span>
+      <span><kbd>Ctrl ⇧ S</kbd>Security Center</span>
+      <span><kbd>⇧ Click</kbd>Glance</span>
+    </div>
+
+    <footer class="foot rise" style="--d:12">Free and open source · No telemetry · Your trail stays on this device</footer>
   </main>
 
   <!-- Filled in by the main process when it serves this page (see Browser.serveInternal). -->
   <script type="application/json" id="arbor-engines">{"__arbor":"engines"}</script>
+  <script type="application/json" id="arbor-home">{"__arbor":"home"}</script>
   <script src="newtab.js"></script>
 </body>
 </html>

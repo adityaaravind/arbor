@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
 
-const EVENTS = new Set(['state', 'command', 'permission', 'find', 'glance', 'extensions', 'update']);
+const EVENTS = new Set(['state', 'command', 'permission', 'find', 'glance', 'extensions', 'update', 'import']);
 
 /** The only bridge between Arbor's UI and the main process. Web pages never get a preload. */
 contextBridge.exposeInMainWorld('arbor', {

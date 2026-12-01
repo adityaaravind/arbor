@@ -3,13 +3,20 @@ import {
   type Session, type WebContents, type Input, type MenuItemConstructorOptions,
 } from 'electron';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { JsonStore } from './store';
 import { TrailStore, nodeId } from './trail';
 import { SavedTrails } from './saved-trails';
 import { GraphLayoutStore } from './graph-layout';
+import { BookmarkStore } from './bookmarks';
+import { detectBrowsers, readProfile, type FoundBrowser } from './importer';
+import { baseDirs, type BaseDirs } from './browser-paths';
+import { HISTORY_IMPORT_LIMIT, IMPORT_BROWSERS, type DetectedBrowser, type ImportPhase, type ImportResult, type ImportSelection } from '../shared/import';
+import { needsFirstRun } from '../shared/onboarding';
 import { subtree, trailToMarkdown, slugify } from '../shared/trails';
+import { homeData, iconUrl, type NewTabHome } from '../shared/home';
 import { Shield } from './security/shield';
 import { PermissionManager, type PromptRequest } from './security/permissions';
 import { analyzeHost, type RiskResult } from './security/lookalike';
@@ -21,7 +28,7 @@ import { ExtensionHost, type ExtManifest, type InstallRequest } from './extensio
 import { Updater } from './updater';
 import { classifyManifest, isExtensionAllowed } from '../shared/extension-risk';
 import { SPACE_ICONS } from '../renderer/icons';
-import { BUILTIN_ENGINES, looksLikeUrl, urlFromInput, resolveSearch, validateEngine, rankSuggestions, matchKeyword, scriptJson, type NewTabEngines, type SearchEngine, type Suggestion, type SuggestItem } from '../shared/search';
+import { BUILTIN_ENGINES, pickerEngines, looksLikeUrl, urlFromInput, resolveSearch, validateEngine, rankSuggestions, matchKeyword, scriptJson, type NewTabEngines, type SearchEngine, type Suggestion, type SuggestItem } from '../shared/search';
 
 const SIDEBAR = 264;
 /** Height of the top bar (address field, navigation, extension buttons). The page starts below it. */
@@ -66,11 +73,13 @@ interface Settings {
   searchEngines: SearchEngine[];
   /** True once the user picked (or dismissed) the first-run engine prompt. Only a flag; searchEngine stays the one source of the default. */
   searchEngineChosen: boolean;
+  /** True once first-run onboarding was finished or skipped. Missing on profiles from before onboarding existed. */
+  firstRunDone: boolean;
 }
 const DEFAULT_SETTINGS: Settings = {
   httpsOnly: true, blockTrackers: true, phishingProtection: true, searchEngine: 'duckduckgo',
   compact: false, siteAllowlist: [], httpsExceptions: [], autoUpdate: true, searchEngines: [], theme: 'system',
-  searchEngineChosen: false,
+  searchEngineChosen: false, firstRunDone: false,
 };
 /** Space icons are Lucide names from SPACE_ICONS. Older builds stored emoji; map those, anything unknown becomes 'circle'. */
 const LEGACY_SPACE_ICONS: Record<string, string> = { '🌿': 'leaf', '💼': 'briefcase', '🧭': 'compass' };
@@ -113,6 +122,9 @@ export class Browser {
   private trail = new TrailStore();
   private savedTrails = new SavedTrails();
   private graphLayout = new GraphLayoutStore();
+  private bookmarks = new BookmarkStore();
+  /** True while a browser import runs; a second request is refused rather than queued. */
+  private importing = false;
   private keymap = new Keymap();
   /** True while the Security Center is capturing a new shortcut; the UI's keys are then not acted on here. */
   private recording = false;
@@ -125,6 +137,13 @@ export class Browser {
 
   constructor(private pagesDir: string, uiDir: string, preload: string) {
     ({ policy: this.policy, sources: this.policySources } = loadPolicy());
+    // Onboarding shows only on a fresh profile. A profile from an older Arbor (files present, no flag) skips it.
+    const profileExisted = this.settings.existed || this.saved.existed || fs.existsSync(path.join(app.getPath('userData'), 'trails.json'));
+    this.settings.data.firstRunDone = !needsFirstRun(this.settings.loaded, profileExisted);
+    // The UI self-test drives the browser itself; it starts past onboarding unless onboarding is what it tests.
+    if (process.env.ARBOR_SELFTEST && !process.env.ARBOR_ONBOARD_SHOTS) this.settings.data.firstRunDone = true;
+    // Write the flag now, so quitting halfway through onboarding brings it back next time.
+    if (typeof this.settings.loaded.firstRunDone !== 'boolean') this.settings.save();
     nativeTheme.themeSource = this.themeSetting();
     nativeTheme.on('updated', () => { this.paintPages(); this.pushState(); });
 
@@ -294,6 +313,27 @@ export class Browser {
       chosen: this.engineChosen(),
       locked: this.lockedKeys().includes('searchEngine'),
     };
+  }
+  /** Favicon URLs the new tab page was handed; arbor://pages/favicon serves only these, so it is no open proxy. */
+  private homeIcons = new Set<string>();
+  /** Top sites and recent pages from this space's trail, plus the newest bookmarks, for the new tab homepage. */
+  private newTabHome(spaceId: string): NewTabHome {
+    const nodes = this.trail.snapshot().nodes.filter(n => n.spaceId === spaceId);
+    return homeData(nodes, this.bookmarks.list(), fav => {
+      const u = iconUrl(fav);
+      if (u && fav && !fav.startsWith('data:')) { if (this.homeIcons.size > 500) this.homeIcons.clear(); this.homeIcons.add(fav); }
+      return u;
+    });
+  }
+  /** Fetches a favicon for the new tab without cookies, so the page itself never talks to the site (its CSP stays img-src 'self'). */
+  private async serveFavicon(url: string): Promise<Response> {
+    if (!this.homeIcons.has(url) || !/^https?:\/\//i.test(url)) return new Response('Not found', { status: 404 });
+    try {
+      const r = await net.fetch(url, { credentials: 'omit', signal: AbortSignal.timeout(5000) } as RequestInit);
+      const type = r.headers.get('content-type') ?? '';
+      if (!r.ok || !/^image\//i.test(type)) return new Response('Not found', { status: 404 });
+      return new Response(await r.arrayBuffer(), { headers: { 'content-type': type, 'cache-control': 'max-age=86400' } });
+    } catch { return new Response('Not found', { status: 404 }); }
   }
   /** Reloads open new tab pages so their picker shows the current default (skipping the page that made the change). */
   private refreshNewTabs(except?: WebContents): void {
@@ -568,7 +608,7 @@ export class Browser {
       void this.perms.request(wc, perm, details as { requestingUrl?: string; mediaTypes?: string[] }).then(cb);
     });
     ses.setPermissionCheckHandler((_wc, perm, origin) => this.perms.check(origin, perm));
-    ses.protocol.handle('arbor', req => this.serveInternal(req.url));
+    ses.protocol.handle('arbor', req => this.serveInternal(req.url, spaceId));
     ses.on('will-download', (e, item) => {
       const name = item.getFilename();
       const from = hostOf(item.getURL());
@@ -583,15 +623,18 @@ export class Browser {
     });
   }
 
-  private serveInternal(raw: string): Promise<Response> | Response {
+  private serveInternal(raw: string, spaceId: string): Promise<Response> | Response {
     const u = new URL(raw);
     // Only the pages host is served. arbor://search is answered by the navigation guard in wire(), and anything else is a 404.
     if (u.host !== 'pages') return new Response('Not found', { status: 404 });
+    if (u.pathname === '/favicon') return this.serveFavicon(u.searchParams.get('u') ?? '');
     const file = path.normalize(path.join(this.pagesDir, decodeURIComponent(u.pathname)));
     if (!file.startsWith(this.pagesDir + path.sep) || !fs.existsSync(file)) return new Response('Not found', { status: 404 });
     if (file === path.join(this.pagesDir, 'newtab.html')) {
       // The new tab has no preload; its engine picker reads the engines from a JSON block filled in here.
-      const html = fs.readFileSync(file, 'utf8').replace('{"__arbor":"engines"}', () => scriptJson(this.newTabEngines()));
+      const html = fs.readFileSync(file, 'utf8')
+        .replace('{"__arbor":"engines"}', () => scriptJson(this.newTabEngines()))
+        .replace('{"__arbor":"home"}', () => scriptJson(this.newTabHome(spaceId)));
       return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
     }
     return net.fetch(pathToFileURL(file).toString());
@@ -985,7 +1028,7 @@ export class Browser {
 
   persistAll(): void {
     this.persist();
-    this.saved.flush(); this.settings.flush(); this.trail.flush(); this.savedTrails.flush(); this.graphLayout.flush(); this.perms.flush(); this.keymap.flush();
+    this.saved.flush(); this.settings.flush(); this.trail.flush(); this.savedTrails.flush(); this.graphLayout.flush(); this.bookmarks.flush(); this.perms.flush(); this.keymap.flush();
   }
 
   private restore(): void {
@@ -999,22 +1042,166 @@ export class Browser {
 
   openExternalUrl(url: string): void { this.newTab(url); this.win.focus(); }
 
+  /** Saves the UI layer plus every visible page with its bounds; scripts/composite.sh stitches them into one image. */
+  private async captureLayers(dir: string, name: string): Promise<void> {
+    await new Promise(r => setTimeout(r, 150));
+    const layers: { file: string; rect: Electron.Rectangle }[] = [];
+    const save = async (wc: WebContents, file: string, rect: Electron.Rectangle) => {
+      fs.writeFileSync(path.join(dir, file), (await wc.capturePage()).toPNG()); layers.push({ file, rect });
+    };
+    await save(this.ui.webContents, `${name}.ui.png`, this.ui.getBounds());
+    for (const [i, t] of this.tabs.entries()) if (t.view?.getVisible()) await save(t.view.webContents, `${name}.p${i}.png`, t.view.getBounds());
+    if (this.glance?.view.getVisible()) await save(this.glance.view.webContents, `${name}.glance.png`, this.glance.view.getBounds());
+    if (this.popup?.view.getVisible()) await save(this.popup.view.webContents, `${name}.popup.png`, this.popup.view.getBounds());
+    fs.writeFileSync(path.join(dir, `${name}.json`), JSON.stringify({ scale: screen.getPrimaryDisplay().scaleFactor, layers }));
+  }
+
+  /**
+   * Dev-only: walk through first-run onboarding on a fresh profile and save screenshots (ARBOR_ONBOARD_SHOTS=<dir>).
+   * Pair it with ARBOR_IMPORT_HOME=<synthetic home> so the import step reads made-up profiles, never real ones.
+   */
+  async onboardingTest(dir: string): Promise<void> {
+    fs.mkdirSync(dir, { recursive: true });
+    const wait = (ms: number) => new Promise(r => setTimeout(r, ms));
+    const js = <T = unknown>(code: string) => this.ui.webContents.executeJavaScript(code) as Promise<T>;
+    const log = (s: string) => console.log(`[onboard] ${s}`);
+    const shot = (name: string) => this.captureLayers(dir, name);
+    const key = async (keyCode: string) => {
+      this.ui.webContents.sendInputEvent({ type: 'keyDown', keyCode });
+      this.ui.webContents.sendInputEvent({ type: 'char', keyCode });
+      this.ui.webContents.sendInputEvent({ type: 'keyUp', keyCode });
+      await wait(250);
+    };
+    const step = () => js<string>(`document.querySelector('#ob-steps [aria-current=step]')?.textContent ?? ''`);
+    const focused = () => js<string>(`(document.activeElement?.getAttribute('aria-label') || document.activeElement?.textContent || document.activeElement?.tagName || '').trim().replace(/\\s+/g, ' ').slice(0, 60)`);
+    try {
+      await wait(3500);
+      log(`fresh profile: firstRunDone=${this.settings.data.firstRunDone} onboardingVisible=${await js(`!document.getElementById('onboarding').classList.contains('hidden')`)} pagesHidden=${this.overlay}`);
+      log(`profile dir: ${app.getPath('userData')}`);
+      await shot('ob-1-welcome');
+      log(`step=${await step()} focus="${await focused()}"`);
+      // Keyboard: Tab from the heading reaches "Get started", Enter activates it.
+      this.ui.webContents.focus();
+      await key('Tab');
+      log(`after Tab focus="${await focused()}"`);
+      await key('Return'); await wait(700);
+      log(`after Enter step=${await step()}`);
+      if ((await step()).trim().endsWith('Welcome')) { await js(`document.querySelector('[data-go=search]').click()`); await wait(700); }
+      await shot('ob-2-search');
+      // Arrow keys move through the engine radio group.
+      await js(`document.querySelector('.ob-engine[aria-checked=true]').focus()`);
+      await key('Right');
+      log(`after ArrowRight checked=${await js(`document.querySelector('.ob-engine[aria-checked=true]')?.dataset.engine`)} focus="${await focused()}"`);
+      await js(`document.querySelector('.ob-engine[data-engine=google]').click()`); await wait(200);
+      await shot('ob-2b-search-google');
+      await js(`document.querySelector('[data-save-engine]').click()`); await wait(1800);
+      log(`engine after Continue: ${this.setting('searchEngine')} chosen=${this.settings.data.searchEngineChosen}`);
+      log(`detected: ${await js(`[...document.querySelectorAll('.ob-browser')].map(b => b.dataset.id + '[' + [...b.querySelectorAll('input:checked')].map(i => i.dataset.kind).join('+') + ']').join(' ')`)}`);
+      await shot('ob-3-import');
+      await js(`document.querySelector('[data-import]').click()`);
+      await wait(120); await shot('ob-3b-importing');
+      for (let i = 0; i < 100 && !(await js<boolean>(`!!document.querySelector('.ob-result')`)); i++) await wait(100);
+      await wait(500);
+      log(`results: ${JSON.stringify(await js(`[...document.querySelectorAll('.ob-result')].map(r => r.textContent.trim().replace(/\\s+/g, ' '))`))}`);
+      log(`stores: bookmarks=${this.bookmarks.count()} trailNodes=${this.trail.snapshot().nodes.length}`);
+      await shot('ob-3c-imported');
+      await js(`document.querySelector('.ob-browsers').scrollIntoView({ block: 'end' }); document.querySelector('.ob-stage').scrollTop = 1e6`); await wait(300);
+      await shot('ob-3d-imported-scrolled');
+      // Idempotent: the same import again adds nothing.
+      const again = await this.runImport([{ id: 'chrome', bookmarks: true, history: true }, { id: 'firefox', bookmarks: true, history: true }]);
+      log(`import again: ${JSON.stringify(Array.isArray(again) ? again.map(r => ({ id: r.id, bookmarks: r.bookmarks, history: r.history })) : again)}`);
+      log(`stores after re-import: bookmarks=${this.bookmarks.count()} trailNodes=${this.trail.snapshot().nodes.length}`);
+      await js(`document.querySelector('[data-go=done]').click()`); await wait(900);
+      await shot('ob-4-done');
+      log(`done step keys: ${await js(`[...document.querySelectorAll('.ob-keys kbd')].map(k => k.textContent).join(' | ')`)}`);
+      await js(`window.arbor.call('setSetting', 'theme', 'light')`); await wait(700); await shot('ob-4b-done-light');
+      await js(`window.arbor.call('setSetting', 'theme', 'dark')`); await wait(500);
+      const [w0, h0] = this.win.getSize();
+      this.win.setSize(720, 600); await wait(700); await shot('ob-4c-done-narrow'); this.win.setSize(w0, h0); await wait(500);
+      await js(`document.querySelector('[data-finish]').click()`); await wait(2500);
+      const a = this.active;
+      log(`after finish: firstRunDone=${this.settings.data.firstRunDone} overlay=${this.overlay} active=${a?.url} onboardingHidden=${await js(`document.getElementById('onboarding').classList.contains('hidden')`)}`);
+      const nt = a?.view?.webContents;
+      if (nt) {
+        log(`new tab: placeholder="${await nt.executeJavaScript(`document.getElementById('q').placeholder`)}" engine prompt shown=${await nt.executeJavaScript(`!document.getElementById('firstrun').classList.contains('hidden')`)}`);
+        // A page (here Arbor's own no-preload new tab) has no bridge, so it cannot start an import.
+        log(`page has window.arbor: ${await nt.executeJavaScript(`typeof window.arbor !== 'undefined'`)}`);
+        await nt.executeJavaScript(`location.href = 'arbor://settings/import?id=chrome'`).catch(() => {}); await wait(400);
+        log(`page tried arbor://settings/import -> importing=${this.importing} bookmarks=${this.bookmarks.count()}`);
+      }
+      await shot('ob-5-newtab');
+      if (nt) {
+        log(`new tab home: top=${await nt.executeJavaScript(`document.querySelectorAll('#top-list li').length`)} recent=${await nt.executeJavaScript(`document.querySelectorAll('#recent-list li').length`)} bookmarks=${await nt.executeJavaScript(`document.querySelectorAll('#marks-list li').length`)}`);
+        await nt.executeJavaScript(`window.scrollTo(0, 420)`); await wait(400); await shot('ob-5b-newtab-lists');
+        await js(`window.arbor.call('setSetting', 'theme', 'light')`); await wait(500);
+        await nt.executeJavaScript(`window.scrollTo(0, 0)`); await wait(400); await shot('ob-5c-newtab-light');
+        await nt.executeJavaScript(`window.scrollTo(0, 420)`); await wait(400); await shot('ob-5d-newtab-light-lists');
+        await nt.executeJavaScript(`window.scrollTo(0, 0)`);
+        await js(`window.arbor.call('setSetting', 'theme', 'dark')`); await wait(500);
+      }
+      // "Run setup again" from the command palette.
+      this.ui.webContents.send('command', 'palette'); await wait(600);
+      await js(`(() => { const p = document.getElementById('palette-input'); p.value = 'setup'; p.dispatchEvent(new Event('input')); })()`); await wait(500);
+      await shot('ob-6-palette-setup');
+      await js(`[...document.querySelectorAll('#palette-results .pr')].find(r => r.querySelector('.t')?.textContent === 'Run setup again')?.click()`); await wait(1200);
+      log(`rerun open: ${await js(`!document.getElementById('onboarding').classList.contains('hidden')`)} title="${await js(`document.getElementById('ob-title')?.textContent`)}"`);
+      await shot('ob-6b-rerun');
+      await key('Escape'); await wait(500);
+      log(`Escape closes a rerun: ${await js(`document.getElementById('onboarding').classList.contains('hidden')`)}`);
+      // The import step again, at a narrow width: everything was imported already.
+      this.win.setSize(720, 640); await wait(500);
+      await js(`(() => { document.getElementById('open-security').click(); })()`); await wait(700);
+      await js(`document.querySelector('[data-sec=data]').click()`); await wait(800);
+      await shot('ob-7-settings-data');
+      await js(`document.getElementById('imp-browser').click()`); await wait(2000);
+      await shot('ob-7b-import-narrow');
+      await js(`document.querySelector('[data-import]').click()`);
+      for (let i = 0; i < 100 && !(await js<boolean>(`!!document.querySelector('.ob-result')`)); i++) await wait(100);
+      await wait(400);
+      log(`second import through the UI: ${JSON.stringify(await js(`[...document.querySelectorAll('.ob-result b')].map(r => r.textContent)`))}`);
+      await js(`document.querySelector('.ob-stage').scrollTop = 1e6`); await wait(300);
+      await shot('ob-7c-reimport-narrow');
+      await key('Escape'); await wait(400);
+      this.win.setSize(w0, h0); await wait(500);
+      // Bookmarks list, opened through its palette command.
+      await js(`document.getElementById('open-palette').click()`); await wait(400);
+      await js(`(() => { const p = document.getElementById('palette-input'); p.value = 'Bookmarks'; p.dispatchEvent(new Event('input')); })()`); await wait(500);
+      await js(`[...document.querySelectorAll('#palette-results .pr')].find(r => r.querySelector('.t')?.textContent === 'Bookmarks')?.click()`); await wait(800);
+      log(`bookmarks list rows: ${await js(`document.querySelectorAll('#palette-results .pr').length`)} placeholder="${await js(`document.getElementById('palette-input').placeholder`)}"`);
+      await shot('ob-8-bookmarks');
+      await this.ui.webContents.executeJavaScript(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`); await wait(300);
+      await js(`(() => { document.getElementById('open-palette').click(); })()`); await wait(400);
+      await js(`(() => { const p = document.getElementById('palette-input'); p.value = 'graph'; p.dispatchEvent(new Event('input')); })()`); await wait(600);
+      log(`palette "graph" groups: ${await js(`[...document.querySelectorAll('#palette-results .pr-group')].map(g => g.textContent).join(', ')`)}`);
+      await shot('ob-9-palette-search');
+      await this.ui.webContents.executeJavaScript(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`); await wait(300);
+      // Imported history in the Trail Graph (All range).
+      this.ui.webContents.send('command', 'graph'); await wait(1200);
+      await js(`document.querySelector('[data-range=all]').click()`); await wait(3500);
+      await shot('ob-10-graph-all');
+      await this.ui.webContents.executeJavaScript(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`); await wait(400);
+      // Reduced motion: emulate the media feature and open setup again; it must be fully drawn at once.
+      const dbg = this.ui.webContents.debugger;
+      dbg.attach('1.3');
+      await dbg.sendCommand('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+      this.ui.webContents.send('command', 'palette'); await wait(300);
+      await js(`(() => { const p = document.getElementById('palette-input'); p.value = 'Run setup again'; p.dispatchEvent(new Event('input')); })()`); await wait(400);
+      await js(`[...document.querySelectorAll('#palette-results .pr')].find(r => r.querySelector('.t')?.textContent === 'Run setup again')?.click()`); await wait(120);
+      log(`reduced motion: matches=${await js(`matchMedia('(prefers-reduced-motion: reduce)').matches`)} card animation=${await js(`getComputedStyle(document.getElementById('ob-card')).animationName`)} ambient animation=${await js(`getComputedStyle(document.querySelector('.ob-amb i')).animationName`)} h1 opacity=${await js(`getComputedStyle(document.getElementById('ob-title')).opacity`)}`);
+      await shot('ob-11-reduced-motion');
+      dbg.detach();
+      await key('Escape');
+      log('done');
+    } catch (err) {
+      log(`error: ${err instanceof Error ? err.stack ?? err.message : String(err)}`);
+    }
+    app.quit();
+  }
+
   /** Dev-only: drive the UI through its overlays and save screenshots (ARBOR_SELFTEST=<dir>). */
   async selfTest(dir: string): Promise<void> {
     const wait = (ms: number) => new Promise(r => setTimeout(r, ms));
-    // Saves the UI layer plus every visible page with its bounds; scripts/composite.sh stitches them into one image.
-    const shot = async (name: string) => {
-      await wait(150);
-      const layers: { file: string; rect: Electron.Rectangle }[] = [];
-      const save = async (wc: WebContents, file: string, rect: Electron.Rectangle) => {
-        fs.writeFileSync(path.join(dir, file), (await wc.capturePage()).toPNG()); layers.push({ file, rect });
-      };
-      await save(this.ui.webContents, `${name}.ui.png`, this.ui.getBounds());
-      for (const [i, t] of this.tabs.entries()) if (t.view?.getVisible()) await save(t.view.webContents, `${name}.p${i}.png`, t.view.getBounds());
-      if (this.glance?.view.getVisible()) await save(this.glance.view.webContents, `${name}.glance.png`, this.glance.view.getBounds());
-      if (this.popup?.view.getVisible()) await save(this.popup.view.webContents, `${name}.popup.png`, this.popup.view.getBounds());
-      fs.writeFileSync(path.join(dir, `${name}.json`), JSON.stringify({ scale: screen.getPrimaryDisplay().scaleFactor, layers }));
-    };
+    const shot = (name: string) => this.captureLayers(dir, name);
     const ui = (c: string) => this.ui.webContents.send('command', c);
     const setTheme = (t: Theme) => this.ui.webContents.executeJavaScript(`window.arbor.call('setSetting', 'theme', '${t}')`);
     const escape = () => this.ui.webContents.executeJavaScript(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
@@ -1156,6 +1343,93 @@ export class Browser {
     app.quit();
   }
 
+  // ───────────────────────────── onboarding & import ─────────────────────────────
+  /** What the onboarding screens need: the engine picker (same list and rules as the new tab) and the platform. */
+  private onboardingInfo() {
+    const rows = this.engineRows();
+    const defaultId = this.setting('searchEngine');
+    return {
+      engines: pickerEngines(rows, defaultId).map(e => ({ id: e.id, name: e.name })),
+      defaultId, locked: this.lockedKeys().includes('searchEngine'), platform: process.platform,
+    };
+  }
+
+  /**
+   * Where to look for other browsers: the standard per-platform locations under the user's home directory.
+   * ARBOR_IMPORT_HOME (development builds only) points the lookup at a synthetic home for tests.
+   */
+  private importDirs(): BaseDirs {
+    const fake = !app.isPackaged ? process.env.ARBOR_IMPORT_HOME : undefined;
+    return fake ? baseDirs(process.platform, fake) : baseDirs(process.platform, os.homedir(), process.env);
+  }
+
+  private async detectImportable(): Promise<DetectedBrowser[]> {
+    const found = await detectBrowsers(process.platform, this.importDirs()).catch(() => [] as FoundBrowser[]);
+    // The UI gets names and what is available, never file paths.
+    return found.map(({ id, name, bookmarks, history, note }) => ({ id, name, bookmarks, history, ...(note ? { note } : {}) }));
+  }
+
+  /**
+   * Imports bookmarks and history from the selected browsers, one after another, reporting progress to the UI.
+   * Selections name a browser id only: the profile path is resolved again here, so the UI cannot point the import
+   * at an arbitrary file. Only bookmarks and history are read (see import-job.ts).
+   */
+  private async runImport(raw: unknown): Promise<ImportResult[] | string> {
+    if (this.importing) return 'An import is already running.';
+    const ids = new Set(IMPORT_BROWSERS.map(b => b.id as string));
+    const seen = new Set<string>();
+    const sel = (Array.isArray(raw) ? raw : [])
+      .filter((x): x is ImportSelection => !!x && typeof x === 'object' && ids.has((x as ImportSelection).id))
+      .filter(x => !seen.has(x.id) && !!seen.add(x.id))
+      .map(x => ({ id: x.id, bookmarks: x.bookmarks === true, history: x.history === true }))
+      .filter(x => x.bookmarks || x.history);
+    if (!sel.length) return [];
+    this.importing = true;
+    const send = (id: string, phase: ImportPhase, done = 0, total = 0) => {
+      if (!this.ui.webContents.isDestroyed()) this.ui.webContents.send('import', { id, phase, done, total });
+    };
+    const results: ImportResult[] = [];
+    try {
+      const found = await detectBrowsers(process.platform, this.importDirs());
+      const spaceId = this.saved.data.spaces.some(s => s.id === 'personal') ? 'personal' : this.activeSpaceId;
+      for (const s of sel) {
+        const b = found.find(f => f.id === s.id);
+        const name = b?.name ?? IMPORT_BROWSERS.find(x => x.id === s.id)!.name;
+        if (!b?.profile) { results.push({ id: s.id, name, errors: ['Not found on this computer.'] }); send(s.id, 'error'); continue; }
+        const res: ImportResult = { id: b.id, name, errors: [] };
+        try {
+          const r = await readProfile({
+            family: b.family, profile: b.profile, name,
+            bookmarks: s.bookmarks && b.bookmarks, history: s.history && b.history, historyLimit: HISTORY_IMPORT_LIMIT,
+          }, path.join(__dirname, 'import-worker.js'), phase => send(b.id, phase));
+          res.errors.push(...r.errors);
+          send(b.id, 'saving', 0, r.pages?.length ?? 0);
+          if (r.bookmarks) res.bookmarks = this.bookmarks.import(r.bookmarks, b.id);
+          if (r.pages) res.history = await this.trail.importPages(r.pages, spaceId, done => send(b.id, 'saving', done, r.pages!.length));
+        } catch (err) {
+          res.errors.push(`Could not read ${name} (${String((err as Error)?.message ?? err).slice(0, 120)}).`);
+        }
+        send(b.id, res.bookmarks || res.history ? 'done' : 'error');
+        results.push(res);
+      }
+      this.trail.flush(); this.bookmarks.flush();
+      // Open new tabs show top sites and bookmarks; let them pick up what was just imported.
+      this.refreshNewTabs();
+    } finally {
+      this.importing = false;
+    }
+    return results;
+  }
+
+  /** Marks onboarding done and leaves the user on a new tab. */
+  private finishOnboarding(): void {
+    this.settings.data.firstRunDone = true;
+    this.settings.flush();
+    const a = this.active;
+    if (!a || !a.url.startsWith(NEWTAB)) this.newTab();
+    this.pushState();
+  }
+
   // ───────────────────────────── IPC from the UI ─────────────────────────────
   private registerIpc(): void {
     const api: Record<string, (...a: never[]) => unknown> = {
@@ -1266,7 +1540,23 @@ export class Browser {
         tabs: this.tabs.filter(t => `${t.title} ${t.url}`.toLowerCase().includes(q.toLowerCase())).slice(0, 8)
           .map(t => ({ id: t.id, title: t.title || prettyUrl(t.url), url: t.url, favicon: t.favicon, spaceId: t.spaceId })),
         history: q ? this.trail.search(q, 8) : [],
+        bookmarks: q ? this.bookmarks.list(q, 6) : [],
       }),
+      // Bookmarks (imported, or added with "Bookmark this page")
+      listBookmarks: (q?: string) => ({ items: this.bookmarks.list(String(q ?? '')), total: this.bookmarks.count() }),
+      removeBookmark: (id: string) => this.bookmarks.remove(String(id)),
+      bookmarkActive: () => {
+        const t = this.active;
+        if (!t || !/^https?:/.test(t.url)) return { ok: false, message: 'Only web pages can be bookmarked.' };
+        if (this.bookmarks.has(t.url)) return { ok: false, message: 'This page is already bookmarked.' };
+        this.bookmarks.add(t.url, t.title);
+        return { ok: true, message: `Bookmarked “${t.title || prettyUrl(t.url)}”.` };
+      },
+      // First-run onboarding. Only this UI can call these (see the sender check below), never a web page.
+      onboardingInfo: () => this.onboardingInfo(),
+      detectBrowsers: () => this.detectImportable(),
+      runImport: (sel: ImportSelection[]) => this.runImport(sel),
+      finishOnboarding: () => this.finishOnboarding(),
       // Trail graph
       getTrail: () => ({ ...this.trail.snapshot(), open: this.tabs.map(t => ({ id: t.id, url: t.url })) }),
       clearTrail: () => { this.trail.clear(); this.graphLayout.clear(); },
@@ -1339,7 +1629,7 @@ export class Browser {
         this.pushState();
       },
       resetSettings: () => {
-        this.settings.data = { ...DEFAULT_SETTINGS, siteAllowlist: [], httpsExceptions: [], searchEngines: [] };
+        this.settings.data = { ...DEFAULT_SETTINGS, siteAllowlist: [], httpsExceptions: [], searchEngines: [], firstRunDone: true };
         this.keymap.reset();
         this.settings.save(); this.applyTheme(); this.layout(); this.pushState();
         this.updater.start();
